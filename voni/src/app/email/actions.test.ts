@@ -1072,7 +1072,7 @@ test("adding a target uploads the active list, not the paused rows too", () => {
 test("a failed row write puts the probes back to the previous list", () => {
   const change = source.slice(
     source.indexOf("async function applyTargetChange("),
-    source.indexOf("const NO_ACTIVE_TARGETS"),
+    source.indexOf("export async function addTarget("),
   );
   assert.match(
     change,
@@ -1082,14 +1082,40 @@ test("a failed row write puts the probes back to the previous list", () => {
   assert.match(change, /may still click the new list/, "a failed rollback is admitted");
 });
 
-test("pause and remove share one empty-list refusal", () => {
-  assert.match(source, /const NO_ACTIVE_TARGETS =/);
+test("an empty target list is a legal state, not a refusal", () => {
+  // Ticket 16. The old refusal existed because a script could not be uploaded
+  // with zero targets. Now the empty list is something the operator can reach
+  // and stay in: no action refuses it, and the check is switched off instead.
+  assert.doesNotMatch(source, /NO_ACTIVE_TARGETS/);
   for (const name of ["toggleTarget", "removeTarget"]) {
-    assert.match(fnBody(name), /next\.length === 0\) return \{ ok: false, error: NO_ACTIVE_TARGETS \}/);
+    assert.doesNotMatch(
+      fnBody(name),
+      /next\.length === 0\) return \{ ok: false/,
+      `${name} does not refuse the empty list`,
+    );
   }
-  // One owner for the rule; the data layer is the backstop, not a second gate
-  // with its own sentence in the action.
   assert.doesNotMatch(fnBody("removeTarget"), /targets\.length <= 1/);
+
+  const push = anyBody("pushTargetsToCheck");
+  assert.match(
+    push,
+    /if \(targets\.length === 0\) return switchCheckOff\(\);/,
+    "nothing to click means the check is off, not an upload that cannot exist",
+  );
+  const off = anyBody("switchCheckOff");
+  assert.match(off, /updateCheck\(id, \{ enabled: false \}\)/);
+  assert.match(off, /if \(!current\.data\.enabled\) return null;/, "already off is not a write");
+});
+
+test("removing a target never rewrites the clicks it recorded", () => {
+  const remove = fnBody("removeTarget");
+  assert.doesNotMatch(remove, /affiliateClicks|affiliate_clicks/i);
+  assert.doesNotMatch(source, /update\(affiliateClicks\)|delete\(affiliateClicks\)/);
+  assert.match(
+    source,
+    /recorded clicks keep the URL/,
+    "the reason stays written where the delete happens",
+  );
 });
 
 test("a burst refuses an empty active list instead of falling back to the seed", () => {
@@ -1399,12 +1425,12 @@ test("pauseAllSources authorises inside its body, before either write", () => {
   );
 });
 
-test("pauseAllSources attempts both writes, independently", () => {
+test("pauseAllSources attempts every write, independently", () => {
   const body = fnBody("pauseAllSources");
   assert.match(
     body,
-    /Promise\.all\(\[\s*pauseGrafanaSource\(\)[\s\S]*?disableGithubSource\(\)/,
-    "both helpers start together, so a slow or failing Grafana cannot skip GitHub",
+    /Promise\.all\(\[\s*pauseGrafanaSource\(\)[\s\S]*?disableGithubSource\(\)[\s\S]*?pauseEveryTarget\(\)/,
+    "all three helpers start together, so a failing source cannot skip the target list",
   );
   assert.doesNotMatch(
     body,
@@ -1419,28 +1445,47 @@ test("pauseAllSources attempts both writes, independently", () => {
   const github = anyBody("disableGithubSource");
   assert.match(github, /readSourceConfig\(\)/);
   assert.match(github, /setSourceEnabled\(GITHUB_SOURCE_PRODUCER, false\)/);
+
+  // Ticket 16: `Pause all` means all — the target list is paused too, in one
+  // write, and its outcome is its own.
+  const targets = anyBody("pauseEveryTarget");
+  assert.match(targets, /listAffiliateTargets\(\)/);
+  assert.match(targets, /filter\(\(target\) => target\.enabled\)/);
+  assert.match(targets, /pauseEveryAffiliateTarget\(\)/);
+  assert.match(
+    targets,
+    /if \(active\.length === 0\) return \{ ok: true, changed: false \};/,
+    "an all-paused list is already what was asked for",
+  );
 });
 
 test("a partial failure is a refusal in words, never a silent success", () => {
   const body = fnBody("pauseAllSources");
   assert.match(body, /if \(!grafana\.ok\)/);
   assert.match(body, /if \(!github\.ok\)/);
+  assert.match(body, /if \(!targets\.ok\)/);
   assert.match(body, /Grafana's check was not paused:/);
   assert.match(body, /The GitHub source was not disabled:/);
+  assert.match(body, /The target list was not paused:/);
   assert.match(
     body,
     /ok: false,/,
-    "at least one failed source means the whole action is not ok",
+    "at least one failed part means the whole action is not ok",
   );
   assert.match(
     body,
-    /no target was changed and no queued GitHub segment was cancelled/,
-    "the failure sentence states the two things Pause all does not do",
+    /no queued GitHub segment was cancelled/,
+    "the failure sentence still names the thing Pause all does not do",
   );
   assert.doesNotMatch(
     body,
     /\$\{result\.error\}|\$\{formData|console\.(log|error)/,
     "no upstream body, form value or log line rides in the result",
+  );
+  assert.match(
+    body,
+    /if \(!grafana\.ok \|\| !github\.ok \|\| !targets\.ok\)/,
+    "any failed part makes the sentence a refusal",
   );
 });
 
@@ -1450,26 +1495,31 @@ test("Pause all never cancels a queued or running GitHub segment", () => {
   assert.doesNotMatch(source, /cancelWorkflowRun|actions\/runs\//);
 });
 
-test("the page is revalidated only when a source actually changed", () => {
+test("the page is revalidated only when a part actually changed", () => {
   const body = fnBody("pauseAllSources");
   const calls = body.split('revalidatePath("/email")').length - 1;
   assert.equal(calls, 1, "one revalidation site");
   assert.match(
     body,
-    /const changed =[\s\S]*?grafana\.changed[\s\S]*?github\.changed[\s\S]*?if \(changed\) revalidatePath\("\/email"\);/,
-    "the revalidation is guarded by the per-source changed flags",
+    /const changed =[\s\S]*?grafana\.changed[\s\S]*?github\.changed[\s\S]*?targets\.changed[\s\S]*?if \(changed\) revalidatePath\("\/email"\);/,
+    "the revalidation is guarded by every part's changed flag",
   );
 });
 
-test("the Pause all result carries a per-source outcome", () => {
+test("the Pause all result carries a per-part outcome", () => {
   assert.match(
     source,
     /export type PauseOutcome =[\s\S]*?ok: true; changed: boolean[\s\S]*?ok: false; error: string/,
-    "each source reports changed/unchanged separately from failure",
+    "each part reports changed/unchanged separately from failure",
   );
   assert.match(
     source,
-    /export type PauseAllState = \{[\s\S]*?grafana\?: PauseOutcome;[\s\S]*?github\?: PauseOutcome;/,
+    /export type PauseAllState = \{[\s\S]*?grafana\?: PauseOutcome;[\s\S]*?github\?: PauseOutcome;[\s\S]*?targets\?: PauseOutcome;/,
+  );
+  assert.match(
+    source,
+    /Paused every continuous source and the target list[\s\S]*?every target is paused/,
+    "the success sentence says what it actually did",
   );
 });
 

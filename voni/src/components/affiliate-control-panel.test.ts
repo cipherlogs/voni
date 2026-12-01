@@ -62,49 +62,27 @@ test("the one-off note describes the mode the console resolved", () => {
   assert.match(panel, /targetSelection: TargetSelection;/);
 });
 
-test("the one-off click ticks enabled targets and names their hosts", () => {
+test("the panel has no second target list", () => {
+  // Ticket 16. `oneOffTargets` rendered the same rows a second time as a
+  // checkbox list inside the Grafana controls, so targets were chosen twice and
+  // the two lists could disagree. The Targets card is the one list; the panel
+  // only owns the form the row's checkbox submits to.
+  assert.doesNotMatch(panel, /oneOffTargets|OneOffTargetView/);
+  assert.doesNotMatch(panel, /name="target"/);
+  assert.doesNotMatch(panel, /oneOffSelected|hasOneOffTargets|tickedCount/);
   assert.match(
     panel,
-    /oneOffTargets: OneOffTargetView\[\];/,
-    "the panel receives the enabled rows from the page",
+    /id=\{ONE_OFF_CLICK_FORM_ID\}/,
+    "the one-off form is the row checkbox's target",
   );
-  assert.match(panel, /oneOffTargets=\{oneOffTargets\}/);
-  assert.match(panel, /name="target"/);
-  assert.match(panel, /value=\{target\.id\}/);
-  assert.match(panel, /import \{ targetHost \} from "@\/lib\/email\/target-url";/);
-  assert.match(panel, /targetHost\(target\.url\)/);
-  // Default all ticked: `oneOffSelected` starts as the whole enabled list.
-  assert.match(panel, /oneOffTargets\.map\(\(target\) => target\.id\)/);
   assert.match(
     panel,
-    /disabled=\{clicking\}/,
-    "ticking is disabled while the click is in flight, like the probe rows",
+    /from "@\/lib\/email\/one-off-form"/,
+    "the form id is shared with the card that renders the ticks",
   );
-});
-
-test("an empty picker disables the click with an immediate reason", () => {
-  assert.match(
-    panel,
-    /const tickedCount = oneOffTargets\.filter\(\(target\) =>\s*oneOffSelected\.includes\(target\.id\),?\s*\)\.length;/,
-  );
-  assert.match(panel, /const oneOffReady = !hasOneOffTargets \|\| tickedCount > 0;/);
-  assert.match(panel, /disabled=\{!oneOffReady\}/);
-  assert.match(panel, /Select at least one target for this click\./);
-  // Order matters: the picker sits above the button it gates, so the reason
-  // for the disabled state is visible before the control that reports it.
-  assert.ok(
-    panel.indexOf('name="target"') <
-      panel.indexOf('data-testid="email-one-off-click"'),
-    "the target picker is rendered above the submit button",
-  );
-});
-
-test("no picker is rendered when every target is paused", () => {
-  // The server already refuses with "Every target is paused…"; an empty
-  // fieldset would only restate that and leave the button disabled for a
-  // reason the operator cannot act on from here.
-  assert.match(panel, /\{hasOneOffTargets \? \(/);
-  assert.match(panel, /const hasOneOffTargets = oneOffTargets\.length > 0;/);
+  // The button still says where the click runs from, and the server still
+  // refuses an empty or stale selection with a sentence.
+  assert.match(panel, /Runs from voni&apos;s server, not Grafana\./);
 });
 
 test("the Grafana interval Select shows its label closed, never the raw minutes", () => {
@@ -311,7 +289,8 @@ test("save, toggle and one-off results are toasts only", () => {
 test("the rotate note follows the mode the console resolved", () => {
   // The page resolves the mode once (setting, else the script's marker) and
   // passes it to this card, so the note cannot describe a mode the click will
-  // not use.
+  // not use. Ticket 16 moved the ticks to the Targets card, so the note points
+  // there instead of describing a list this card no longer renders.
   assert.match(panel, /const savedSelection: TargetSelection =/);
   assert.match(
     panel,
@@ -320,7 +299,7 @@ test("the rotate note follows the mode the console resolved", () => {
   );
   assert.match(
     panel,
-    /the least recently clicked of\s+the ticked targets/,
+    /the least recently clicked of\s+the targets ticked in the Targets card above/,
   );
 });
 

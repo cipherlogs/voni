@@ -2,12 +2,11 @@
  * The live target list: what the check, the one-off click and the next burst
  * may visit.
  *
- * `src/lib/email/targets.json` is the seed, not the list. The first read of an
- * empty table writes the seed once; from then on `/email` owns the list, and a
- * deploy does not overwrite an operator's pause or removal. The file stays
- * because it is the only list a generator run without a database has, and
- * because a seed that is reviewable in git is what makes the first page load
- * predictable.
+ * `src/lib/email/targets.json` is the seed, not the list. It used to be written
+ * back whenever the table was empty, so removing the last target silently
+ * resurrected the whole default bag on the next render. That reseed is gone:
+ * the operator can empty the list and it stays empty, and the seed stays here
+ * as data for an explicit restore, which is a later decision.
  *
  * Two reads exist on purpose:
  *   - `activeTargetUrls` — enabled rows, what a producer draws from.
@@ -30,31 +29,17 @@ import {
   targetUrlProblem,
 } from "./target-url";
 
-/** The seed bag, validated once in `pool.ts`; not a second copy of the list. */
-const SEED_TARGETS = EMAIL_TARGETS;
-
 /**
- * Write the seed once, into an empty table.
+ * The seed bag, validated once in `pool.ts`.
  *
- * `onConflictDoNothing` makes two concurrent first renders converge instead of
- * one failing on the unique index: whichever insert wins, the other is a no-op
- * and the re-read below sees one list.
+ * Exported so a future explicit "Restore defaults" action has one list to
+ * apply. Reading never touches it: a seed is a decision, not a side effect, and
+ * the console must not undo a deletion the operator meant.
  */
-async function seedIfEmpty(): Promise<void> {
-  const existing = await db
-    .select({ id: affiliateTargets.id })
-    .from(affiliateTargets)
-    .limit(1);
-  if (existing.length > 0) return;
+export const SEED_TARGETS = EMAIL_TARGETS;
 
-  await db
-    .insert(affiliateTargets)
-    .values(SEED_TARGETS.map((url) => ({ url })))
-    .onConflictDoNothing();
-}
-
+/** Every row, in the order the card lists them. Never writes. */
 export async function listAffiliateTargets(): Promise<TargetView[]> {
-  await seedIfEmpty();
   const rows = await db
     .select({
       id: affiliateTargets.id,
@@ -137,21 +122,33 @@ export async function setAffiliateTargetEnabled(
 }
 
 /**
- * Remove one target. The last row is refused rather than deleted: a producer
- * with an empty list fails its own guard, and a page that can reach that state
- * turns a misclick into a check that clicks nothing while looking healthy.
+ * Pause every target in one write. `Pause all` means all, and a list of twenty
+ * rows should not be twenty round trips.
+ *
+ * Returns how many rows changed, so the caller can say "every target is already
+ * paused" rather than claiming a write it did not make.
+ */
+export async function pauseEveryAffiliateTarget(): Promise<number> {
+  const rows = await db
+    .update(affiliateTargets)
+    .set({ enabled: false })
+    .where(eq(affiliateTargets.enabled, true))
+    .returning({ id: affiliateTargets.id });
+  return rows.length;
+}
+
+/**
+ * Remove one target, including the last one.
+ *
+ * The last row used to be refused. That made an empty list unreachable while
+ * claiming the opposite: the read reseeded an empty table, so "remove the last
+ * target" was a deletion the console quietly undid. The list is now the
+ * operator's, and recorded clicks are unaffected — `affiliate_clicks` keeps the
+ * URL each visit actually used, so a delete never rewrites history.
  */
 export async function removeAffiliateTarget(
   id: string,
 ): Promise<TargetMutationResult> {
-  const targets = await listAffiliateTargets();
-  if (targets.length <= 1) {
-    return {
-      ok: false,
-      error: "This is the last target. Add another one before removing it.",
-    };
-  }
-
   const rows = await db
     .delete(affiliateTargets)
     .where(eq(affiliateTargets.id, id))
