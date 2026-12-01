@@ -40,6 +40,8 @@ interface CliOptions {
   poolTarget: number;
   /** The refill tree's budget, from `TUXLER_POOL_DEPTH` (0-3, default 3). */
   poolDepth: number;
+  /** The session budget, from `TUXLER_POOL_SESSIONS` (1-8, default 1). */
+  poolSessions: number;
   silenceMs?: number;
   email: string;
   password: string;
@@ -64,6 +66,7 @@ function readOptions(argv: string[]): CliOptions {
     controlPort: Number(flag("relay-port") ?? process.env.TUXLER_CONTROL_PORT ?? 29_990),
     poolTarget: pool.target,
     poolDepth: pool.depth,
+    poolSessions: pool.sessions,
     silenceMs: silence === undefined ? undefined : Number(silence),
     email: process.env.TUXLER_EMAIL ?? process.env.TUXLER_USERNAME ?? "",
     password: process.env.TUXLER_PASSWORD ?? process.env.TUXLER_PASSWD ?? "",
@@ -105,7 +108,11 @@ async function main(): Promise<number> {
       health: { host: options.host, port: options.port },
       pool: options.noPool
         ? false
-        : { target: options.poolTarget, depth: options.poolDepth },
+        : {
+            target: options.poolTarget,
+            depth: options.poolDepth,
+            sessions: options.poolSessions,
+          },
     });
   } catch (error) {
     console.error(`tuxler-proxy: ${error instanceof Error ? error.message : String(error)}`);

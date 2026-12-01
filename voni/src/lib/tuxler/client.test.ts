@@ -81,7 +81,7 @@ test("a started client answers health with the account's own figures and no cred
   }
 });
 
-test("a client hands out a pooled exit and rotates it on release", async () => {
+test("a client hands out a pooled exit and takes the same one back for free", async () => {
   const relay = await FakeRelay.start({});
   const client = await startTuxlerClient({
     email: EMAIL,
@@ -105,12 +105,12 @@ test("a client hands out a pooled exit and rotates it on release", async () => {
       false,
     );
 
-    // A good release retires the exit; one change brings a different one, because
-    // the change that replaces it is also the change that would kill its port.
+    // A good release gives the exit back exactly as it was: no `CHANGE_IP` is
+    // sent, so both the change counter and the exit's own port are untouched.
     await client.release(lease.exitId, "good");
     const next = await waitForHealth(client, (seen) => seen.pool.length === 1);
-    assert.notEqual(next.pool[0].exitId, lease.exitId);
-    assert.equal(relay.stats().changeRequests, changes + 1, "a good release spends one change");
+    assert.equal(next.pool[0].exitId, lease.exitId, "the Click's own exit returns to the pool");
+    assert.equal(relay.stats().changeRequests, changes, "a good release spends no change");
   } finally {
     await client.close();
     await relay.close();
@@ -128,6 +128,7 @@ test("the control port hands out one exit per Click and takes it back", async ()
   });
   try {
     await waitForHealth(client, (seen) => seen.pool.length === 1);
+    const changes = relay.stats().changeRequests;
     const seen = new Set<string>();
     for (let click = 0; click < 3; click += 1) {
       const acquired = await fetch(`${client.url}/acquire?waitMs=2000`);
@@ -147,7 +148,6 @@ test("the control port hands out one exit per Click and takes it back", async ()
         /^socks5h?:\/\/127\.0\.0\.1:\d+$/,
         "the Click is handed a loopback SOCKS port, never the relay's host",
       );
-      assert.equal(seen.has(exit.exitId), false, "a second Click gets a different exit");
       seen.add(exit.exitId);
 
       const released = await fetch(`${client.url}/release`, {
@@ -157,7 +157,8 @@ test("the control port hands out one exit per Click and takes it back", async ()
       });
       assert.equal(released.status, 204);
     }
-    assert.equal(seen.size, 3, "three Clicks used three exits");
+    assert.equal(seen.size, 1, "every Click was served by the same warm exit");
+    assert.equal(relay.stats().changeRequests, changes, "three clicks spent no further change");
   } finally {
     await client.close();
     await relay.close();
