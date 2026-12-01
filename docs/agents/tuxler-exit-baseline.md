@@ -391,10 +391,19 @@ A pool of five is therefore not a pool: four of five are dead on arrival. The
 pool holds one live exit (`POOL_LIVE_EXITS`), and a release retires the exit so
 the next Click spends one change and gets a different address.
 
+> **Superseded 2026-12-01 by [ADR-0016](../adr/0016-one-session-per-live-exit.md).**
+> The measurement stands — one *session* owns one live exit — but it is not a cap
+> on the pool. The five-exit probe
+> ([`five-exit-probe.md`](five-exit-probe.md)) held five answering exits in two
+> structures of five sessions each, so the pool now runs one session per live
+> exit, and a good release returns to ready with no change spent. The entry above
+> is kept as the measurement it was, not as the current law.
+
 **Still unproved:** whether two sessions on one machine may hold two live exits at
 once (which would restore a real pool), and whether a child bucket sees its own
 egress at the relay and therefore its own change allowance. Both need a fresh
-bucket to measure, and the home egress had spent its ten changes by then.
+bucket to measure, and the home egress had spent its ten changes by then. Both
+now have evidence: see the five-exit probe above.
 
 ### Run 45978070135: green — every Click left through a US exit
 

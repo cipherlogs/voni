@@ -882,6 +882,15 @@ test("the pool size saved on /email is what the runner is told to fill to", asyn
     /TUXLER_POOL_TARGET: \$\{\{ inputs\.poolTarget \}\}/,
     "the workflow maps the dispatched target to the variable the client reads",
   );
+  // One session owns one live exit, so the same saved target is also the
+  // session count: five exits are five sessions, not five ports on one
+  // (ADR-0016). Without this mapping the client reports `liveExitLimit: 1` and
+  // the console's effective limit stays one however large the saved target is.
+  assert.match(
+    WORKFLOW,
+    /TUXLER_POOL_SESSIONS: \$\{\{ inputs\.poolTarget \}\}/,
+    "the dispatched target is also the session count, so the pool can hold five",
+  );
 
   const fetcher = (async () => {
     throw new Error("a refused dispatch must not reach GitHub");

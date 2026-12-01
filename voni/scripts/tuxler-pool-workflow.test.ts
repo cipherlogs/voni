@@ -116,6 +116,14 @@ test("the workflow is dispatch-only and declares exactly the dispatcher's inputs
     /TUXLER_POOL_TARGET: \$\{\{ inputs\.target \}\}/,
     "the dispatched target reaches the variable the client reads",
   );
+  // A pool-only run holds the target as a session count too, so five exits are
+  // five sessions of one live exit each (ADR-0016). Without it the held pool is
+  // a single-session pool and the console reads `liveExitLimit: 1`.
+  assert.match(
+    WORKFLOW,
+    /TUXLER_POOL_SESSIONS: \$\{\{ inputs\.target \}\}/,
+    "the dispatched target is also the session count the client is told",
+  );
   assert.match(
     WORKFLOW,
     /TUXLER_POOL_HOLD_MINUTES: \$\{\{ inputs\.holdMinutes \}\}/,

@@ -209,9 +209,10 @@ independent passes. `random` keeps no per-VU state at all.
 
 The GitHub runner receives the same mode as the workflow's `selection` input
 (`BROWSER_CHECK_SELECTION` in the job), dispatched from the same setting by
-`dispatchGithubNow` and by the ticker. Its per-pass behaviour (one exit for the
-pass, or the next ready exit per target) arrives with the proxy pool; until then
-the input is the wire, and the two sources still cannot disagree about the value.
+`dispatchGithubNow` and by the ticker. In the pool, `rotate` takes one exit and
+holds it for the whole target list; `random` takes the next ready exit per
+target. The mode reaches the runner as the wire, and the two sources still
+cannot disagree about the value.
 
 ## Proxy exits
 
@@ -233,10 +234,20 @@ on the same `email_settings` row as the rotation mode — `proxy_country` and
   empty) with the range in the message. A missing or out-of-range stored value
   reads as the default five. The wire is live end to end: `dispatchBrowserCheck`
   reads the saved target from the same row, sends it as the `poolTarget` input
-  (the hand-run `gh workflow run` line names it too), `browser-check.yml` maps it
-  to `TUXLER_POOL_TARGET`, and the CLI refuses a value outside 3–8 rather than
+  (the hand-run `gh workflow run` line names it too), and `browser-check.yml`
+  maps it to **both** `TUXLER_POOL_TARGET` (the fill size) and
+  `TUXLER_POOL_SESSIONS` (the session count), because one Tuxler session owns
+  exactly one live exit. The CLI refuses a value outside 3–8 rather than
   clamping. The target is read when the client starts, so a save resizes the
   next Segment, not one already clicking.
+
+Five exits are therefore **five sessions per OS**, each holding one live exit —
+not five ports on one session, which the relay would kill. The pool report's
+`liveExitLimit` is that session count, and the console's effective limit is
+`min(saved target, liveExitLimit)`. At a saved five the two agree and the card
+reads `of 5 exits ready` with no UI change; at a one-session client the same
+card honestly reads one. A **good release costs no change**: the exit returns to
+ready unchanged, and only a dead or silent session re-changes.
 
 The **refill depth** is a client-side setting, not a dispatch input:
 `TUXLER_POOL_DEPTH` (repository variable, 0–3, default 3) is read by the CLI and
@@ -252,6 +263,15 @@ it spends no change and moves no exit. The three states are distinct on purpose:
 bucket's remaining changes are zero, or the client last failed with
 `quota-spent`). The last failure is named in operator words (`no US exit`,
 `quota spent`, `relay silent`), never as a reason code.
+
+The pool is **started and stopped** from this card, not from the GitHub card:
+**Start exits** dispatches a pool-only run per OS with the saved target and a
+30-minute hold (no clicks, no browser), and **Stop exits** cancels those runs and
+records a hold, so a stopped pool stays stopped across scheduler ticks until
+Start clears it. Both keep a per-OS pending state and report every OS's outcome;
+a run that has not confirmed its cancel reads **Cancelling**, never "Stopped".
+The mechanics, the change budget and the failure reasons are in the
+[operator runbook](tuxler-exit-pool.md).
 
 Every click row carries an **Exit** column. `describeClickExit`
 (`voni/src/lib/email/click-exit.ts`) names the address, country and ASN for a
@@ -535,17 +555,19 @@ the UI.
 When `TUXLER_ENABLED` is exactly `true` and `TUXLER_CONTROL_URL` is set
 (`http://127.0.0.1:<port>`), the click path takes its egress from the Tuxler
 client instead of from the launch. The workflow starts that client, then gates
-the Segment on three ready US exits within 180 seconds; a failed gate writes no
-click row and uploads `browser-pool-report-<os>` saying why. Each click
-asks `GET /acquire?waitMs=10000`, opens its browser context through the returned
-`socks5://127.0.0.1:<port>`, and sends `POST /release` with `good` or `failed`.
-A `rotate` pass holds one exit for the whole target list; `random` takes the next
-ready exit per target. The mode is `BROWSER_CHECK_SELECTION`, the stored
-`/email` setting, never a runner-local flag. A click that gets no exit within ten
-seconds is recorded with `status: null` and the pool's reason, and no browser
-context is opened. The manual `BROWSER_PROXY_*` override is refused alongside the
-pool rather than silently preferred. Every launch disables QUIC and forces the
-WebRTC policy to non-proxied UDP, because either is a path around the proxy.
+the Segment on the exits it asked for — the saved target capped by the pool's
+`liveExitLimit`, five at the default — waiting one handshake per exit (300 s at
+five); a failed gate writes no click row and uploads `browser-pool-report-<os>`
+saying why. Each click asks `GET /acquire?waitMs=45000`, opens its browser
+context through the returned `socks5://127.0.0.1:<port>`, and sends `POST
+/release` with `good` or `failed`. A `rotate` pass holds one exit for the whole
+target list; `random` takes the next ready exit per target. The mode is
+`BROWSER_CHECK_SELECTION`, the stored `/email` setting, never a runner-local
+flag. A click that gets no exit within 45 seconds is recorded with
+`status: null` and the pool's reason, and no browser context is opened. The
+manual `BROWSER_PROXY_*` override is refused alongside the pool rather than
+silently preferred. Every launch disables QUIC and forces the WebRTC policy to
+non-proxied UDP, because either is a path around the proxy.
 
 Runner rows carry `exit_ip`, `exit_country`, `exit_asn` and `proxy_kind`
 (`pool`, `manual` or `none`); rows written before the columns existed read
