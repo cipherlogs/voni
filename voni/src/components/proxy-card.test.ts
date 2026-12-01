@@ -94,6 +94,27 @@ test("the page renders the card with its action, and no dead locked prop", () =>
   );
 });
 
+test("the header shows the pool's effective limit, not the bare requested target", () => {
+  assert.match(
+    card,
+    /effectivePoolLimit\(settings\.poolTarget, reportedPoolLimit\(health\)\)/,
+    "the limit is chosen once, by the one helper",
+  );
+  assert.match(card, /of \{limit\.limit\} exits ready/, "the header counts against that limit");
+  assert.doesNotMatch(
+    card,
+    /of \{settings\.poolTarget\} exits ready/,
+    "the header no longer promises the target the pool cannot hold",
+  );
+  assert.match(card, /poolLimitGap\(/, "a gap is explained, not just shown as a smaller number");
+  assert.doesNotMatch(card, /Math\.min\(/, "the card takes no minimum of its own");
+  assert.match(
+    card,
+    /describeProxyHealth\(health, settings\.poolTarget, limit\.limit\)/,
+    "the verdict is told the same limit, so the headline cannot disagree with the count",
+  );
+});
+
 test("provenance says whether the numbers are live or came from a Segment report", () => {
   assert.match(card, /Live client/, "a live read is named as one");
   assert.match(card, /data-testid="email-proxy-provenance"/);
