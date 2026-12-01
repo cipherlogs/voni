@@ -1,0 +1,185 @@
+name: Tuxler pool
+
+# Hold Tuxler exits on a GitHub runner and report their health, dispatched by
+# the /email console (voni/src/lib/github/dispatch.ts, `dispatchPoolHold`).
+#
+# Start used to mean dispatching a *click* run, so proving an exit answered
+# meant sending real traffic to a live target. This run has no browser and no
+# target: it starts the client, holds the exits the console asked for, posts a
+# health report every minute and tears the client down. Nothing in this file can
+# send a request through an exit.
+#
+# The inputs are asserted against the dispatcher by
+# voni/scripts/tuxler-pool-workflow.test.ts. Rename one here and that test fails
+# before a dispatch does.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "Runner OS: ubuntu, windows or macos."
+        required: true
+        type: string
+      target:
+        description: "Exits the client fills to: a whole number from 3 to 8."
+        required: true
+        type: string
+      holdMinutes:
+        description: "How long the exits are held before teardown, in minutes (5-120)."
+        required: true
+        type: string
+      enabled:
+        description: 'The pool switch: "true" accepts the hold. Anything else fails at the first step.'
+        required: true
+        type: string
+
+# The OS is part of the workflow's name on purpose: the cancel path discovers
+# runs by display title and needs to tell an ubuntu run from a macos one.
+run-name: "Tuxler pool (${{ inputs.os }})"
+
+# One hold per OS at a time, queued rather than cancelled: a second Start must
+# not tear down the exits the first one put up.
+concurrency:
+  group: tuxler-pool-${{ inputs.os }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pool:
+    runs-on: ${{ inputs.os }}-latest
+    # A hold of at most 120 minutes plus install and teardown fits well inside
+    # this, and it stays minutes under GitHub's six-hour hard ceiling: a runner
+    # that runs away is cancelled deliberately, not by the platform's limit.
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: voni
+        shell: bash
+    env:
+      # The dispatched inputs, under the names the runner reads.
+      TUXLER_POOL_TARGET: ${{ inputs.target }}
+      TUXLER_POOL_HOLD_MINUTES: ${{ inputs.holdMinutes }}
+      # The switch is a dispatch input, not a repository variable: the console
+      # cannot read a variable, so Start must be honoured or fail with a name.
+      TUXLER_ENABLED: ${{ inputs.enabled }}
+      # How many child buckets deep the refill tree may grow (0 = none), the
+      # same repository variable the click run reads.
+      TUXLER_POOL_DEPTH: ${{ vars.TUXLER_POOL_DEPTH }}
+      # The client's loopback control API, the address the health read uses.
+      TUXLER_CONTROL_URL: http://127.0.0.1:41000
+      TUXLER_HEALTH_PORT: "41000"
+    steps:
+      # First, before a checkout or an install: a started pool the console
+      # could not switch on must say so and go red, never exit 0 doing nothing.
+      - name: Check the pool switch
+        run: |
+          if [ "$TUXLER_ENABLED" != "true" ]; then
+            echo "::error::TUXLER_ENABLED is not \"true\" (got \"$TUXLER_ENABLED\"), so no exits were held. Start exits from /email, which dispatches this run with enabled=true, or dispatch it by hand with -f enabled=true."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: voni/package-lock.json
+
+      - run: npm ci
+
+      # The client starts and logs in from two repository secrets, scoped to
+      # this step so no later step sees them. It is backgrounded with its output
+      # in a file: a step that held the client's stdout open would never end,
+      # and the file is not pushed anywhere — a relay error is the one place an
+      # account could reach an artifact, so it stays on the runner.
+      - name: Start the exit pool
+        env:
+          TUXLER_USERNAME: ${{ secrets.TUXLER_USERNAME }}
+          TUXLER_PASSWD: ${{ secrets.TUXLER_PASSWD }}
+        run: |
+          nohup node --import tsx scripts/tuxler-proxy.mts \
+            > tuxler-client.log 2>&1 < /dev/null &
+          echo $! > tuxler-client.pid
+
+      # The hold: one read of the client's loopback health and one push to the
+      # app, every minute, for the requested number of minutes. `--final` is
+      # the report writer without the gate — a pool that is short right now is
+      # a fact to report, not a reason to end the hold. The exit count and the
+      # change budget are exactly what the click run reports, so the console
+      # reads one shape whichever workflow produced it.
+      - name: Hold the exit pool
+        env:
+          VONI_APP_URL: ${{ vars.VONI_APP_URL || 'https://voni.cc' }}
+          POOL_REPORT_SECRET: ${{ secrets.EMAIL_CLICK_REPORT_SECRET }}
+          # `RUNNER_OS` is reserved by Actions and a step cannot override it, so
+          # the OS travels under a name of our own. The report file carries none.
+          POOL_REPORT_OS: ${{ inputs.os }}
+        run: |
+          case "$TUXLER_POOL_HOLD_MINUTES" in
+            ""|*[!0-9]*)
+              echo "::error::holdMinutes must be a whole number of minutes from 5 to 120, got '$TUXLER_POOL_HOLD_MINUTES'"
+              exit 1
+              ;;
+          esac
+          if [ "$TUXLER_POOL_HOLD_MINUTES" -lt 5 ] || [ "$TUXLER_POOL_HOLD_MINUTES" -gt 120 ]; then
+            echo "::error::holdMinutes must be a whole number of minutes from 5 to 120, got '$TUXLER_POOL_HOLD_MINUTES'"
+            exit 1
+          fi
+
+          posted=0
+          minute=1
+          while [ "$minute" -le "$TUXLER_POOL_HOLD_MINUTES" ]; do
+            node --import tsx scripts/browser-pool-gate.mjs --final
+
+            # Bounded: a hung intake cannot hold the job, and one blip is
+            # retried rather than read as a broken push path.
+            status=$(curl -sS -o push-reason.json -w "%{http_code}" \
+              --max-time 30 --retry 2 --retry-delay 2 \
+              -X POST "$VONI_APP_URL/api/email/pool/report" \
+              -H "content-type: application/json" \
+              -H "x-voni-click-secret: $POOL_REPORT_SECRET" \
+              -H "x-voni-runner-os: $POOL_REPORT_OS" \
+              --data-binary @pool-report.json) || status="000"
+
+            if [ "$status" = "200" ]; then
+              posted=$((posted + 1))
+              echo "hold minute ${minute}/${TUXLER_POOL_HOLD_MINUTES}: pool report stored"
+            else
+              # Annotated, not fatal: the exits are held either way, and the
+              # console's report age shows a gap honestly.
+              echo "::warning::hold minute ${minute}/${TUXLER_POOL_HOLD_MINUTES}: pool report not stored (HTTP $status) $(head -c 200 push-reason.json 2>/dev/null)"
+            fi
+
+            if [ "$minute" -lt "$TUXLER_POOL_HOLD_MINUTES" ]; then
+              sleep 60
+            fi
+            minute=$((minute + 1))
+          done
+
+          if [ "$posted" -eq 0 ]; then
+            echo "::error::no pool report reached $VONI_APP_URL in ${TUXLER_POOL_HOLD_MINUTES} minute(s); the console has no evidence this hold existed"
+            exit 1
+          fi
+          echo "hold finished: ${posted}/${TUXLER_POOL_HOLD_MINUTES} report(s) stored"
+
+      # The client's own decision log: one line per refill, park, reconnect and
+      # exhausted bucket, with the relay's refusal quoted and the account
+      # redacted. A short hold's only forensic trail.
+      - name: Client log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tuxler-pool-client-log-${{ inputs.os }}
+          path: voni/tuxler-client.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop the exit pool
+        if: always()
+        run: |
+          if [ -f tuxler-client.pid ]; then
+            kill "$(cat tuxler-client.pid)" 2>/dev/null || true
+          fi
