@@ -596,6 +596,148 @@ export async function cancelBrowserCheckRuns(
 }
 
 
+/**
+ * The pool-only workflow — exits held for a chosen number of minutes, no click.
+ *
+ * A third caller of `dispatchWorkflow`, not a third dispatcher: the token read,
+ * the manual fallback, the headers, the ten-second ceiling, the status
+ * sentences and the redaction are the generic function's. This section names
+ * only what is specific to a pool hold.
+ *
+ * The switch is a dispatch input here, unlike the click path's repository
+ * variable. The console cannot read a repository variable, so a variable would
+ * make Start either work or do nothing with no sentence either way; as an
+ * input, `enabled` is the run's own first check and a false one fails loudly.
+ */
+
+export const POOL_HOLD_REPO = BROWSER_CHECK_REPO;
+export const POOL_HOLD_WORKFLOW_FILE = "tuxler-pool.yml";
+
+/** One token dispatches every workflow; a second secret would be a second rotation. */
+export const POOL_HOLD_TOKEN_ENV = BROWSER_CHECK_TOKEN_ENV;
+
+/** A dispatch answers 204 with no body, so the workflow page is the destination. */
+export const POOL_HOLD_RUN_URL = workflowRunUrl(
+  POOL_HOLD_REPO,
+  POOL_HOLD_WORKFLOW_FILE,
+);
+
+/**
+ * The workflow's input names, in one place. The wiring test imports this and
+ * compares it with the names `.github/workflows/tuxler-pool.yml` declares, so a
+ * rename on either side fails at review time instead of at 3am when Start 422s.
+ */
+export const POOL_HOLD_INPUTS = {
+  os: "os",
+  target: "target",
+  holdMinutes: "holdMinutes",
+  enabled: "enabled",
+} as const;
+
+/**
+ * How long one hold may last. The floor keeps a start from being a no-op that
+ * spends a change; the ceiling is what the workflow's `timeout-minutes` is
+ * sized above, so a hold can never be asked for longer than the job can live.
+ */
+export const POOL_HOLD_MIN_MINUTES = 5;
+export const POOL_HOLD_MAX_MINUTES = 120;
+
+export type PoolHoldInput = {
+  /** Which runner holds exits: `ubuntu`, `windows` or `macos`. */
+  os: RunnerOs;
+  /** Exits the client fills to, 3-8 — the console's saved size. */
+  target: number;
+  /** Minutes the exits are held before teardown. */
+  holdMinutes: number;
+  /** The switch the run checks first; `false` is a red run with a sentence. */
+  enabled: boolean;
+};
+
+/**
+ * The run's display title, which is how the cancel path finds it. The workflow
+ * prints the same string; the wiring test compares the two.
+ */
+export function poolHoldRunName(os: RunnerOs): string {
+  return `Tuxler pool (${os})`;
+}
+
+/** What a human runs when no dispatch token is configured. */
+export function poolHoldCommand(input: PoolHoldInput): string {
+  return (
+    `gh workflow run ${POOL_HOLD_WORKFLOW_FILE} --ref main ` +
+    `-f ${POOL_HOLD_INPUTS.os}=${input.os} ` +
+    `-f ${POOL_HOLD_INPUTS.target}=${input.target} ` +
+    `-f ${POOL_HOLD_INPUTS.holdMinutes}=${input.holdMinutes} ` +
+    `-f ${POOL_HOLD_INPUTS.enabled}=${input.enabled ? "true" : "false"}`
+  );
+}
+
+export type PoolHoldDeps = {
+  /** Injecting `fetch` keeps the tests off the network. */
+  fetcher?: typeof fetch;
+  /** Injecting the reader keeps the tests off the environment and the Worker context. */
+  readSecret?: (name: string) => Promise<string | undefined>;
+};
+
+/** A refusal is a sentence, never a throw: the card renders it verbatim. */
+function refusePoolHold(reason: string): DispatchOutcome {
+  return { ok: false, error: `The pool hold was not dispatched: ${reason}` };
+}
+
+/**
+ * Hold a pool: one client per operating system, no click.
+ *
+ * Every value is checked before GitHub is asked, so a hand-edited row cannot
+ * dispatch a hold the workflow would refuse three minutes later. The workflow
+ * checks the same bounds again because it can also be run by hand.
+ */
+export async function dispatchPoolHold(
+  input: PoolHoldInput,
+  deps: PoolHoldDeps = {},
+): Promise<DispatchOutcome> {
+  if (!(RUNNER_OS_VALUES as readonly string[]).includes(input.os)) {
+    return refusePoolHold(
+      `${JSON.stringify(input.os)} is not one of ${RUNNER_OS_VALUES.join(", ")}.`,
+    );
+  }
+
+  if (parseProxyPoolTarget(input.target) === null) {
+    return refusePoolHold(
+      `the pool target must be a whole number from ${PROXY_POOL_MIN} to ` +
+        `${PROXY_POOL_MAX}, got ${JSON.stringify(input.target)}.`,
+    );
+  }
+
+  if (
+    !Number.isInteger(input.holdMinutes) ||
+    input.holdMinutes < POOL_HOLD_MIN_MINUTES ||
+    input.holdMinutes > POOL_HOLD_MAX_MINUTES
+  ) {
+    return refusePoolHold(
+      `the hold must be a whole number of minutes from ` +
+        `${POOL_HOLD_MIN_MINUTES} to ${POOL_HOLD_MAX_MINUTES}.`,
+    );
+  }
+
+  return dispatchWorkflow({
+    repo: POOL_HOLD_REPO,
+    workflowFile: POOL_HOLD_WORKFLOW_FILE,
+    tokenEnv: POOL_HOLD_TOKEN_ENV,
+    action: "pool hold",
+    manualCommand: poolHoldCommand(input),
+    fetcher: deps.fetcher,
+    readSecret: deps.readSecret,
+    inputs: {
+      [POOL_HOLD_INPUTS.os]: input.os,
+      [POOL_HOLD_INPUTS.target]: String(input.target),
+      [POOL_HOLD_INPUTS.holdMinutes]: String(input.holdMinutes),
+      // One of the workflow's two words, never a truthy string a JS caller
+      // happened to pass: the run compares the input to "true" exactly.
+      [POOL_HOLD_INPUTS.enabled]: input.enabled ? "true" : "false",
+    },
+  });
+}
+
 export async function dispatchBrowserCheck(
   input: BrowserCheckInput,
   deps: BrowserCheckDeps = {},
