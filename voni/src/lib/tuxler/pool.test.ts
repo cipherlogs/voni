@@ -16,11 +16,14 @@ import { FakeRelay, type FakeChange } from "./fake-relay";
 import { startSession, type TuxlerSession } from "./control";
 import {
   POOL_ACQUIRE_WAIT_MS,
+  POOL_DEPTH,
   POOL_LIVE_EXITS,
   POOL_NO_PROGRESS_REFILLS,
   PoolUnavailableError,
   createExitPool,
+  type BucketLink,
   type ExitPool,
+  type PoolSession,
   type PoolSnapshot,
 } from "./pool";
 import { buildHealth } from "./health";
@@ -29,12 +32,47 @@ import type { AsnRecord } from "./validate";
 const EMAIL = "operator@example.test";
 const PASSWORD = "correct-horse-battery";
 
+/** What the exit tunnels may reach; a child session reaches the relay through one. */
+const TUNNELS = {
+  "echo.example.test": "address-echo" as const,
+  "server1.ipsharkk.com": "forward" as const,
+  "127.0.0.1": "forward" as const,
+};
+
 const CONSUMER: AsnRecord = {
   asn: 7018,
   prefix: "198.51.100.0/24",
   country: "US",
   name: "ATT-INTERNET4 - AT&T Services, Inc.",
 };
+
+/** Every link a child session was dialled through, so a test can name the parent. */
+function childSessions(relay: FakeRelay, links: BucketLink[] = []) {
+  return async (link: BucketLink | null): Promise<PoolSession> => {
+    if (link !== null) links.push(link);
+    if (link === null) {
+      return startSession({
+        host: "server1.ipsharkk.com",
+        port: 29990,
+        email: EMAIL,
+        password: PASSWORD,
+        resolveEndpoint: relay.resolve,
+      });
+    }
+    return startSession({
+      host: "server1.ipsharkk.com",
+      port: 29990,
+      email: EMAIL,
+      password: PASSWORD,
+      resolveEndpoint: relay.resolve,
+      transport: () => ({
+        label: `via ${link.exitIp}`,
+        openControl: () => link.dial({ host: "server1.ipsharkk.com", port: 29990 }),
+        openSecond: (port) => link.dial({ host: "server1.ipsharkk.com", port }),
+      }),
+    });
+  };
+}
 
 /** Distinct addresses, so "five different exits" cannot pass on ports alone. */
 function distinctChanges(count = 12, ip?: string): FakeChange[] {
@@ -750,6 +788,43 @@ test("a warm pool never dials a child bucket to replace a released exit", async 
       assert.equal(opened, 0, "no child bucket was dialled");
       assert.equal(relay.stats().changeRequests, 1, "and the pool spent nothing to serve it");
       assert.equal(warm.parked, false, "a warm pool is never parked by a free release");
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+});
+
+test("releasing an exit a child session tunnels through is refused", async () => {
+  await withRelay({ changes: distinctChanges(), tunnelHosts: TUNNELS }, async (relay) => {
+    const session = await connect(relay);
+    const links: BucketLink[] = [];
+    const pool = makePool(relay, session, {
+      target: 2,
+      sessions: 2,
+      depth: POOL_DEPTH,
+      retryDelayMs: 20,
+      openSession: childSessions(relay, links),
+    });
+    try {
+      pool.start();
+      const filled = await waitFor(pool, (seen) => seen.ready === 2);
+      assert.equal(links.length, 1, "the second exit came from a second session");
+      const parent = filled.exits.find((exit) => exit.ip === links[0]!.exitIp);
+      assert.ok(parent, "the exit the child dialled through is one of the pool's exits");
+
+      await assert.rejects(pool.release(parent.exitId, "good"), (error: unknown) => {
+        assert.ok(error instanceof PoolUnavailableError, "a typed refusal, not an untyped throw");
+        assert.equal(error.reason, "not-ready");
+        assert.match(error.message, /carries a child session/);
+        return true;
+      });
+      const after = pool.snapshot();
+      assert.ok(
+        after.exits.some((exit) => exit.exitId === parent.exitId),
+        "the parent exit is still held after the refused release",
+      );
+      assert.equal(relay.stats().changeRequests, 2, "the refusal spent no change");
     } finally {
       await pool.close();
       session.stop();

@@ -120,6 +120,40 @@ test("a pooled client reports its exits and the refills it spent reaching them",
   assert.equal(health.pool[0].city, "Dallas");
 });
 
+test("a five-session pool carries five as its live-exit limit, with every exit named", () => {
+  const exits = Array.from({ length: 5 }, (_, index) => ({
+    exitId: `198.51.100.${20 + index}:410${index}`,
+    ip: `198.51.100.${20 + index}`,
+    country: "US",
+    asn: "7018",
+    city: "Dallas",
+    state: "Texas",
+  }));
+  const health = buildHealth(
+    input({
+      pool: {
+        ready: 5,
+        exits,
+        liveExitLimit: 5,
+        buckets: [
+          {
+            clientIpHash: bucketId(EMAIL, CLIENT_IP),
+            used: 5,
+            limit: 10,
+            remaining: 5,
+            resetAt: "2026-11-26T13:26:00.000Z",
+          },
+        ],
+        refills: 5,
+        reconnects: 0,
+      },
+    }),
+  );
+  assert.equal(health.liveExitLimit, 5, "the session count is what health publishes");
+  assert.equal(health.pool.length, 5, "every live exit is named, not one of five");
+  assert.equal(health.ready, true);
+});
+
 test("an unlimited meter reports no limit and no remaining count", () => {
   const health = buildHealth(
     input({ snapshot: snapshot({ account: account({ changesLimit: -1 }) }) }),

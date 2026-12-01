@@ -33,6 +33,8 @@ export interface TuxlerPoolOptions {
   target?: number;
   refillBelow?: number;
   max?: number;
+  /** The session budget, one live exit each, defaulting to one. */
+  sessions?: number;
   /** Child buckets the refill tree may grow through, defaulting to three. */
   depth?: number;
   acquireWaitMs?: number;
@@ -216,7 +218,7 @@ export async function startTuxlerClient(options: TuxlerClientOptions = {}): Prom
       await waitForAccountReport(session, ACCOUNT_REPORT_GRACE_MS);
       if (!state.closed && options.pool !== false) {
         // Exits live on the relay this session was redirected to, and the pool
-        // fills itself: nothing has to ask it for the first (and only live) exit.
+        // fills itself: nothing has to ask it for the first live exit.
         state.pool = startExitPool({
           session,
           relayHost: session.snapshot().host,
@@ -225,6 +227,7 @@ export async function startTuxlerClient(options: TuxlerClientOptions = {}): Prom
           target: options.pool?.target,
           refillBelow: options.pool?.refillBelow,
           max: options.pool?.max,
+          sessions: options.pool?.sessions,
           depth: options.pool?.depth,
           acquireWaitMs: options.pool?.acquireWaitMs,
           retryDelayMs: options.pool?.retryDelayMs,

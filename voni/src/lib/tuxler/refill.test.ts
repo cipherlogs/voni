@@ -93,11 +93,13 @@ async function connect(relay: FakeRelay): Promise<TuxlerSession> {
 
 /**
  * The production factory in miniature: a root replacement dials the relay
- * directly, and a child dials it through the exit it was opened over.
+ * directly, and a child dials it through the exit it was opened over. Every link
+ * is recorded, so a test can name the exit a child session is tunnelled through.
  */
-function childSessions(relay: FakeRelay) {
+function childSessions(relay: FakeRelay, links: BucketLink[] = []) {
   return async (link: BucketLink | null): Promise<PoolSession> => {
     if (link === null) return startSession(sessionOptions(relay));
+    links.push(link);
     return startSession(
       sessionOptions(relay, {
         transport: (host) => ({
@@ -202,8 +204,8 @@ async function socksRequest(
 }
 
 /** Ask the address-echo service who it sees through this exit's SOCKS port. */
-async function addressSeenBy(localPort: number): Promise<string> {
-  const { rep, body } = await socksRequest(localPort, "echo.example.test", 80);
+async function addressSeenBy(localPort: number, timeoutMs = 2_000): Promise<string> {
+  const { rep, body } = await socksRequest(localPort, "echo.example.test", 80, timeoutMs);
   assert.equal(rep, 0x00, "the echo service must be reachable through the exit");
   const match = /ip=([0-9.]+)/.exec(body);
   assert.ok(match, `the echo body must name an address: ${JSON.stringify(body)}`);
@@ -485,6 +487,87 @@ test("a reset restores the exhausted root bucket without a restart", async () =>
       assert.equal(again.ip, EXIT_B, "refills resumed on the restored root bucket");
       assert.equal(relay.stats().changeRequests, 3);
       await pool.release(again.exitId, "good");
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+});
+
+test("five sessions hold five ready exits, and each answers through its own port", async () => {
+  await withRelay({ changes: distinctChanges(14), tunnelHosts: TUNNELS }, async (relay) => {
+    const session = await connect(relay);
+    const links: BucketLink[] = [];
+    const pool = makePool(relay, session, {
+      target: 5,
+      sessions: 5,
+      depth: POOL_DEPTH,
+      openSession: childSessions(relay, links),
+    });
+    try {
+      pool.start();
+      const filled = await waitFor(pool, (seen) => seen.ready === 5, 15_000);
+
+      assert.equal(filled.liveExitLimit, 5, "the session count is the live-exit limit");
+      assert.equal(filled.target, 5, "the requested five is held as five");
+      assert.equal(filled.max, 5, "the maximum is bounded by the session count, not by one");
+      assert.equal(filled.refillBelow, 3, "the refill threshold follows the same bound");
+      assert.equal(filled.total, 5, "five sessions, five exits, no sixth port on any session");
+      assert.equal(filled.buckets.length, 5, "the root plus one bucket per further exit");
+      assert.equal(links.length, 4, "each further exit came from a session of its own");
+      assert.equal(
+        relay.stats().changeRequests,
+        5,
+        "one change per session — the five-for-five the probe measured",
+      );
+
+      for (const exit of filled.exits) {
+        assert.equal(
+          await addressSeenBy(exit.localPort, 500),
+          exit.ip,
+          `${exit.exitId} answered a real request as itself`,
+        );
+      }
+
+      const health = buildHealth({
+        state: "connected",
+        snapshot: session.snapshot(),
+        bucketId: null,
+        lastError: null,
+        pool: pool.health(),
+      });
+      assert.equal(health.liveExitLimit, 5, "health carries the session count as well");
+      assert.equal(health.pool.length, 5);
+      assert.equal(health.ready, true);
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+});
+
+test("a child session opens while the pool is short, not only when every bucket is spent", async () => {
+  await withRelay({ changes: distinctChanges(6), tunnelHosts: TUNNELS }, async (relay) => {
+    const session = await connect(relay);
+    const links: BucketLink[] = [];
+    const pool = makePool(relay, session, {
+      target: 2,
+      sessions: 2,
+      depth: POOL_DEPTH,
+      openSession: childSessions(relay, links),
+    });
+    try {
+      pool.start();
+      const filled = await waitFor(pool, (seen) => seen.ready === 2);
+      assert.equal(links.length, 1, "the short pool dialled a second session");
+      assert.equal(relay.stats().changeRequests, 2, "one change in each session");
+      assert.equal(filled.buckets.length, 2);
+      for (const bucket of filled.buckets) {
+        assert.ok(
+          (bucket.remaining ?? 0) > 0,
+          "the child opened while the tree still had budget, not after exhaustion",
+        );
+      }
     } finally {
       await pool.close();
       session.stop();

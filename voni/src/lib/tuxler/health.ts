@@ -49,9 +49,9 @@ export interface HealthPool {
   ready: number;
   exits: HealthExit[];
   /**
-   * The cap the configured target, maximum and refill threshold were reduced to.
-   * Tuxler keeps one live exit per session, so a console that asked for three must
-   * be able to read why the pool holds one.
+   * The cap the configured target, maximum and refill threshold were reduced to:
+   * one live exit per session, so this is the session count. A console that asked
+   * for three on a single-session pool must be able to read why it holds one.
    */
   liveExitLimit: number;
   /** Every bucket the pool can spend from; the root bucket first. */
