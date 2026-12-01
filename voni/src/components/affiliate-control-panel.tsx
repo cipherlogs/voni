@@ -23,13 +23,24 @@ import {
 import { formatCount, useActionToast } from "@/components/action-feedback";
 import { LoadingButton } from "@/components/loading-button";
 import { describeClickExit } from "@/lib/email/click-exit";
-import type { ClickProxyKind } from "@/lib/email/click-report";
+import type { ClickProducer } from "@/lib/email/click-report";
+import {
+  clickTableColumns,
+  type ClickTableColumnId,
+} from "@/lib/email/clicks";
+import type {
+  ClickRow,
+  FailureView,
+  WindowTotals,
+} from "@/lib/email/console-state";
+import { failureWords } from "@/lib/email/proxy-policy";
 import {
   SourceCard,
   type SourceCardSummary,
 } from "@/components/source-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useCardDisclosure } from "@/components/card-disclosure";
 import { CollapsibleCardTitle } from "@/components/collapsible-card-title";
 import {
@@ -134,34 +145,13 @@ export type StatsView = {
   byDevice?: { device: string | null; count: number }[];
 };
 
-export type ClickRowView = {
-  id: string;
-  ranAt: string;
-  target: string;
-  source: string | null;
-  status: number | null;
-  ms: number | null;
-  finalUrl: string | null;
-  /** The identity the visit presented; absent on rows written before it was kept. */
-  userAgent?: string | null;
-  device?: string | null;
-  browser?: string | null;
-  /** The exit the click left from, for rows written after the pool existed. */
-  exitIp?: string | null;
-  exitCountry?: string | null;
-  exitAsn?: string | null;
-  proxyKind?: ClickProxyKind | null;
-  /** Why no page was opened, for a click that failed before a browser started. */
-  failureReason?: string | null;
-};
-
 /** The view shape of one `?source=` chip, built by the page's data boundary. */
 export type ClickSourceChipView = {
   /** The `?source=` value this chip links to. */
   value: string;
   label: string;
   /** The producer this chip narrows to; null for All. */
-  producer: string | null;
+  producer: ClickProducer | null;
   /** The link itself, so the panel never has to reconstruct the contract. */
   href: string;
   /** Whether this chip is the view the server resolved. */
@@ -215,126 +205,102 @@ const FREQUENCY_ITEMS: Record<string, string> = Object.fromEntries(
   FREQUENCY_MINUTES.map((minutes) => [String(minutes), `Every ${minutes} min`]),
 );
 
-const CHART_WIDTH = 240;
-/** One row per interval: label, bar, value. Only `text-xs` fits seven rows. */
-const CHART_ROW_HEIGHT = 20;
-const CHART_TOP = 18;
-const CHART_HEIGHT = CHART_TOP + CHART_ROW_HEIGHT * FREQUENCY_MINUTES.length;
-const CHART_LABEL_X = 0;
-const CHART_BAR_X = 34;
-const CHART_BAR_MAX_WIDTH = 148;
-const CHART_VALUE_X = CHART_WIDTH;
-const CHART_BAR_HEIGHT = 9;
+/** One interval's rate, as both the chart and the preview read it. */
+type VolumeBar = { minutes: number; clicks: number };
 
 /**
  * Clicks/day for every interval the panel offers, at the probe and
  * clicks-per-run values currently in the form.
  *
- * Hand-drawn SVG, no chart dependency: one row per interval — label, bar,
- * value — so seven options and five-digit numbers both fit a 320 px screen
- * without shrinking type below the design scale. The selected row is in the
- * foreground colour, the rest recede, and every value is written out so the
- * bar length is never the only way to read a number. Colours come from the
- * theme tokens, so it follows the palette in both schemes.
+ * Built once, because the chart below and the preview above it must describe
+ * the same arithmetic; the console's own clicks-per-day figure is the derived
+ * one in the card header, never this draft.
  */
-function VolumeChart({
-  probes,
-  clicks,
-  frequency,
-}: {
-  probes: number;
-  clicks: number;
-  frequency: number;
-}) {
-  const bars = FREQUENCY_MINUTES.map((minutes) => ({
+function volumeBars(probes: number, clicks: number): VolumeBar[] {
+  return FREQUENCY_MINUTES.map((minutes) => ({
     minutes,
     clicks: clicksPerDay(minutes * MINUTE_MS, probes, clicks),
   }));
+}
+
+/**
+ * The interval table as a bar chart, laid out by the card rather than by a
+ * fixed canvas: each row is a label, a bar that fills the space it is given and
+ * the value written out, so seven rows of five-digit numbers fit a 320 px phone
+ * and the same rows fill a desktop card. The selected row is in the foreground
+ * colour, the rest recede, and the bar length is never the only way to read a
+ * number. Colours come from the theme tokens, so it follows the palette in both
+ * schemes.
+ */
+function VolumeChart({
+  bars,
+  frequency,
+}: {
+  bars: VolumeBar[];
+  frequency: number;
+}) {
   const peak = Math.max(1, ...bars.map((bar) => bar.clicks));
 
   return (
-    <figure className="grid max-w-sm gap-1">
-      <svg
-        viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-        className="h-auto w-full"
-        role="img"
+    <figure className="grid w-full gap-2">
+      <div className="text-muted-foreground grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 font-mono text-2xs">
+        <span aria-hidden>interval</span>
+        <span aria-hidden />
+        <span className="text-right" aria-hidden>
+          clicks/day
+        </span>
+      </div>
+      <ul
+        className="grid gap-1"
+        data-testid="email-control-volume-chart"
         aria-label={`Clicks per day by interval: ${bars
           .map((bar) => `every ${bar.minutes} min ${bar.clicks}`)
           .join(", ")}`}
-        data-testid="email-control-volume-chart"
       >
-        <text
-          x={CHART_VALUE_X}
-          y={9}
-          textAnchor="end"
-          className="fill-muted-foreground font-mono text-2xs"
-        >
-          clicks/day
-        </text>
-        <line
-          x1={CHART_BAR_X}
-          x2={CHART_BAR_X}
-          y1={CHART_TOP - 4}
-          y2={CHART_HEIGHT - 4}
-          stroke="var(--border)"
-          strokeWidth={1}
-        />
-        {bars.map((bar, index) => {
-          const width = Math.max(
-            2,
-            Math.round((bar.clicks / peak) * CHART_BAR_MAX_WIDTH),
-          );
-          const top = CHART_TOP + index * CHART_ROW_HEIGHT;
-          const middle = top + CHART_ROW_HEIGHT / 2;
+        {bars.map((bar) => {
           const selected = bar.minutes === frequency;
+          const width = Math.max(2, Math.round((bar.clicks / peak) * 100));
           return (
-            <g key={bar.minutes}>
-              <text
-                x={CHART_LABEL_X}
-                y={middle}
-                dominantBaseline="middle"
+            <li
+              key={bar.minutes}
+              className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3"
+              aria-current={selected ? "true" : undefined}
+            >
+              <span
                 className={
                   selected
-                    ? "fill-foreground font-mono text-2xs font-medium"
-                    : "fill-muted-foreground font-mono text-2xs"
+                    ? "text-foreground font-mono text-2xs font-medium"
+                    : "text-muted-foreground font-mono text-2xs"
                 }
               >
                 {bar.minutes}m
-              </text>
-              <rect
-                x={CHART_BAR_X}
-                y={middle - CHART_BAR_HEIGHT / 2}
-                width={width}
-                height={CHART_BAR_HEIGHT}
-                rx={2}
-                fill={selected ? "var(--primary)" : "var(--muted-foreground)"}
-                fillOpacity={selected ? 1 : 0.3}
-              />
-              <text
-                x={CHART_VALUE_X}
-                y={middle}
-                textAnchor="end"
-                dominantBaseline="middle"
+              </span>
+              <span
+                className="bg-border h-2 overflow-hidden rounded-sm"
+                aria-hidden
+              >
+                <span
+                  className={
+                    selected
+                      ? "bg-primary block h-full rounded-sm"
+                      : "bg-muted-foreground/30 block h-full rounded-sm"
+                  }
+                  style={{ width: `${width}%` }}
+                />
+              </span>
+              <span
                 className={
                   selected
-                    ? "fill-foreground font-mono text-2xs font-medium"
-                    : "fill-muted-foreground font-mono text-2xs"
+                    ? "text-right font-mono text-2xs font-medium"
+                    : "text-muted-foreground text-right font-mono text-2xs"
                 }
               >
                 {formatCount(bar.clicks)}
-              </text>
-            </g>
+              </span>
+            </li>
           );
         })}
-        <line
-          x1={CHART_BAR_X}
-          x2={CHART_BAR_X}
-          y1={CHART_TOP - 4}
-          y2={CHART_HEIGHT - 4}
-          stroke="var(--border)"
-          strokeWidth={1}
-        />
-      </svg>
+      </ul>
       <figcaption className="text-muted-foreground text-xs">
         Clicks/day by interval at this probe and click count; the selected
         interval is highlighted.
@@ -346,7 +312,8 @@ function VolumeChart({
 /**
  * The live estimate and the two lines that say when it stops being a test.
  * Pure arithmetic from the same module the action validates with, so the
- * preview cannot promise a number the save would refuse to create.
+ * preview cannot promise a number the save would refuse to create — and it
+ * reads the selected bar rather than summing the same arithmetic a second time.
  */
 function VolumePreview({
   probes,
@@ -357,7 +324,8 @@ function VolumePreview({
   clicks: number;
   frequency: number;
 }) {
-  const perDay = clicksPerDay(frequency * MINUTE_MS, probes, clicks);
+  const bars = volumeBars(probes, clicks);
+  const perDay = bars.find((bar) => bar.minutes === frequency)?.clicks ?? 0;
   const perMonth = executionsPerMonth(frequency * MINUTE_MS, probes);
   const probeWord = probes === 1 ? "probe" : "probes";
   const clickWord = clicks === 1 ? "click" : "clicks";
@@ -372,7 +340,7 @@ function VolumePreview({
         <span className="font-medium">{formatCount(perDay)}</span> clicks/day
       </p>
 
-      <VolumeChart probes={probes} clicks={clicks} frequency={frequency} />
+      <VolumeChart bars={bars} frequency={frequency} />
 
       {perDay > HIGH_VOLUME_CLICKS_PER_DAY ? (
         <p
@@ -449,21 +417,14 @@ function StatusSection({
           </Alert>
         ) : (
           <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <StatusField label="state">
-              {check.enabled ? "enabled" : "paused"}
-            </StatusField>
             <StatusField label="interval">
               {frequencyLabel(check.frequencyMs)}
             </StatusField>
             <StatusField label="probes">{check.probeIds.length}</StatusField>
-            <StatusField label="clicks/day">
-              {formatCount(
-                clicksPerDay(
-                  check.frequencyMs,
-                  check.probeIds.length,
-                  check.clicksPerRun,
-                ),
-              )}
+            {/* The check's rate is the header's derived clicks/day, not a
+                fourth sum computed here from the saved fields. */}
+            <StatusField label="clicks per run">
+              {check.clicksPerRun}
             </StatusField>
             <StatusField label="check id">{check.id}</StatusField>
             <StatusField label="last modified">
@@ -497,29 +458,10 @@ function StatusField({
 }
 
 /**
- * The Grafana source's own 24-hour numbers, inline in its expanded body: the
- * reader sees this producer's total, latency, status and device mix without
- * first navigating the shared table to a filtered view.
+ * The Grafana source's own controls, inline in its expanded body. The card no
+ * longer prints a 24-hour total: a scope's total renders once, in the activity
+ * surface, so the same number cannot be stated twice with two scopes.
  */
-function SourceStatsSection({ stats }: { stats: StatsView }) {
-  return (
-    <section
-      data-testid="email-control-grafana-stats"
-      className="grid gap-4"
-      aria-labelledby="email-grafana-stats-heading"
-    >
-      <h4
-        id="email-grafana-stats-heading"
-        className="text-muted-foreground flex items-center gap-2 font-mono text-xs"
-      >
-        <Clock className="size-3.5" aria-hidden />
-        Last 24 hours
-      </h4>
-      <StatsBlock stats={stats} />
-    </section>
-  );
-}
-
 function SaveSubmitButton({ disabled = false }: { disabled?: boolean }) {
   const { pending } = useFormStatus();
   return (
@@ -755,9 +697,8 @@ function ControlsForm({
             {check?.enabled ? "Pause check" : "Resume check"}
           </LoadingButton>
           <span className="text-muted-foreground text-sm">
-            {check?.enabled
-              ? "Stops Grafana from running this check; the saved settings stay."
-              : "Starts the check again with its saved interval and probes."}
+            A check that is paused stops running; its saved interval and probes
+            stay as they are, and resuming uses them.
           </span>
         </form>
 
@@ -842,27 +783,27 @@ function ControlsForm({
 }
 
 /**
- * The 24-hour counts, in the shape both surfaces use: one block of labelled
- * values and badges. The Grafana card renders it as its own inline stats and
- * the shared table renders it above the rows, so the numbers cannot drift into
- * two visual languages.
+ * The 24-hour counts for the one scope the activity surface is narrowed to, in
+ * one block: the scope's total, latency, status and device mix. The card body
+ * no longer prints a second copy, so this is the only place a scope's total is
+ * stated.
  */
-function StatsBlock({ stats }: { stats: StatsView }) {
+function StatsBlock({ totals }: { totals: WindowTotals }) {
   return (
     <dl className="grid gap-4 sm:grid-cols-2">
-      <StatusField label="24h total">{stats.total}</StatusField>
+      <StatusField label="24h total">{totals.total}</StatusField>
       <StatusField label="avg ms">
-        {stats.avgMs === null ? "—" : stats.avgMs}
+        {totals.avgMs === null ? "—" : totals.avgMs}
       </StatusField>
       <div className="sm:col-span-2">
         <dt className="text-muted-foreground font-mono text-xs">by status</dt>
         <dd className="mt-1 flex flex-wrap gap-2">
-          {stats.byStatus.length === 0 ? (
+          {totals.byStatus.length === 0 ? (
             <span className="text-muted-foreground text-sm">
               No clicks in the window.
             </span>
           ) : (
-            stats.byStatus.map((row) => (
+            totals.byStatus.map((row) => (
               <Badge
                 key={row.status === null ? "none" : row.status}
                 variant={statusBadgeVariant(row.status)}
@@ -874,23 +815,17 @@ function StatsBlock({ stats }: { stats: StatsView }) {
           )}
         </dd>
       </div>
-      {stats.byDevice === undefined ? null : (
+      {totals.byDevice.length === 0 ? null : (
         <div className="sm:col-span-2">
           <dt className="text-muted-foreground font-mono text-xs">
             by device
           </dt>
           <dd className="mt-1 flex flex-wrap gap-2">
-            {stats.byDevice.length === 0 ? (
-              <span className="text-muted-foreground text-sm">
-                No clicks in the window.
-              </span>
-            ) : (
-              stats.byDevice.map((row) => (
-                <Badge key={row.device ?? "unknown"} variant="outline">
-                  {row.device ?? "no device"} · {row.count}
-                </Badge>
-              ))
-            )}
+            {totals.byDevice.map((row) => (
+              <Badge key={row.device ?? "unknown"} variant="outline">
+                {row.device ?? "no device"} · {row.count}
+              </Badge>
+            ))}
           </dd>
         </div>
       )}
@@ -899,13 +834,71 @@ function StatsBlock({ stats }: { stats: StatsView }) {
 }
 
 /**
+ * One cell of the activity table, chosen by the column the scope can fill.
+ *
+ * `status` never renders an empty pill: a row without a status says "not
+ * recorded", and the column itself only exists where the scope recorded one.
+ * `exit` is the shared attribution, so a Grafana row explains "No proxy" in the
+ * repo's own words rather than showing a separator with nothing around it.
+ */
+function clickCell(
+  id: ClickTableColumnId,
+  click: ClickRow,
+): React.ReactNode {
+  switch (id) {
+    case "time":
+      return formatWhen(click.ranAt);
+    case "target":
+      return hostOf(click.target);
+    case "source":
+      return click.source ?? "—";
+    case "exit":
+      return describeClickExit(click);
+    case "device":
+      return click.device ?? "—";
+    case "browser":
+      return click.browser ?? "—";
+    case "userAgent":
+      return click.userAgent ?? "—";
+    case "status":
+      return click.status === null ? (
+        <span className="text-muted-foreground">not recorded</span>
+      ) : (
+        <Badge variant={statusBadgeVariant(click.status)}>{click.status}</Badge>
+      );
+    case "ms":
+      return click.ms ?? "—";
+    case "finalHost":
+      return hostOf(click.finalUrl);
+  }
+}
+
+/** Columns whose content must not wrap: an address or a host is one token. */
+const NO_WRAP_COLUMNS = new Set<ClickTableColumnId>([
+  "time",
+  "target",
+  "exit",
+  "status",
+  "ms",
+  "finalHost",
+]);
+
+/**
  * The shared click history, as its own surface rather than a footer inside the
  * Grafana card: every source on the page writes through the same intake, so the
  * table belongs to the console, not to one producer's card.
  *
  * The chips are links, not client state. The page resolves `?source=` inside its
  * request-time data boundary and hands the already-built links down, so a
- * copied URL opens the same narrowed table and a reload cannot reset it.
+ * copied URL opens the same narrowed table and a reload cannot reset it. The
+ * same is true of `?page=`: the page reads one page of rows and hands the two
+ * neighbouring links down, so older clicks are reachable and a copied URL opens
+ * the page the reader was on.
+ *
+ * The table renders ONE scope at a time and asks `clickTableColumns` which
+ * columns that scope can fill; a fixed ten-column table was structurally unable
+ * to be full, because Grafana records no exit and some GitHub rows record no
+ * status.
  *
  * The card folds like every other `/email` card and remembers the choice under
  * its own `data-testid`. Its header keeps the two facts an operator must not
@@ -913,18 +906,37 @@ function StatsBlock({ stats }: { stats: StatsView }) {
  * them — so a collapsed card never hides volume or a failure.
  */
 export function ClickSurface({
-  stats,
+  totals,
+  failures,
   clicks,
   sources,
+  page,
+  olderHref,
+  newerHref,
 }: {
-  stats: StatsView;
-  clicks: ClickRowView[];
+  /** The selected scope's 24-hour numbers, from `ConsoleState`. */
+  totals: WindowTotals;
+  /** Failure reasons already grouped for this scope, from `ConsoleState`. */
+  failures: FailureView[];
+  /** One server-side page of rows for this scope, from `ConsoleState`. */
+  clicks: ClickRow[];
   sources: ClickSourceChipView[];
+  /** The 1-based page these rows are. */
+  page: number;
+  /** The next older page, or null when this is the last one. */
+  olderHref: string | null;
+  /** The newer page, or null on page one. */
+  newerHref: string | null;
 }) {
   const active = sources.find((chip) => chip.active) ?? null;
   // "All" is the absence of a producer, not a label worth repeating in prose.
   const narrowed = active !== null && active.producer !== null;
-  const health = worstHealth(stats.byStatus);
+  const scopeLabel = narrowed ? active.label : "every source";
+  const health = worstHealth(totals.byStatus);
+  const columns = clickTableColumns(narrowed ? active.producer : null, {
+    rows: clicks,
+    byStatus: totals.byStatus,
+  });
   const { open, onOpenChange } = useCardDisclosure("email-control-analytics");
 
   return (
@@ -952,7 +964,7 @@ export function ClickSurface({
           <CardAction>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="outline" data-testid="email-clicks-total">
-                {stats.total} clicks
+                {totals.total} clicks
               </Badge>
               <Badge variant={health.variant} data-testid="email-clicks-health">
                 {health.label}
@@ -981,84 +993,148 @@ export function ClickSurface({
               ))}
             </nav>
 
-            <StatsBlock stats={stats} />
+            <StatsBlock totals={totals} />
+
+            {/* Failure reasons once, grouped, for the scope on screen: the
+                derivation merged and capped them, so this is one list and not
+                the same failure restated per card. */}
+            {clicks.length === 0 && failures.length === 0 ? null : (
+              <section
+                aria-label="Failures in this scope"
+                className="grid gap-2"
+                data-testid="email-clicks-failures"
+              >
+                <h4 className="text-muted-foreground font-mono text-xs">
+                  Failures · last {totals.hours} hours
+                </h4>
+                {failures.length === 0 ? (
+                  <p className="text-muted-foreground text-sm">
+                    No failure reason was recorded for {scopeLabel}.
+                  </p>
+                ) : (
+                  <ul className="grid gap-1 text-sm">
+                    {failures.map((failure) => (
+                      <li
+                        key={failure.reason}
+                        className="flex items-baseline justify-between gap-3"
+                      >
+                        <span>{failureWords(failure.reason)}</span>
+                        <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                          × {failure.count}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
 
             {clicks.length === 0 ? (
               <p className="text-muted-foreground text-sm">
-                {narrowed
-                  ? `No clicks from ${active.label} in the last 24 hours.`
-                  : "No clicks recorded yet. Run one click or wait for the Grafana check."}
+                {page > 1
+                  ? "No clicks on this page. Use Newer to go back."
+                  : narrowed
+                    ? `No clicks from ${active.label} in the last 24 hours.`
+                    : "No clicks recorded yet. Run one click or wait for the Grafana check."}
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-muted-foreground border-b text-left">
-                      <th className="py-2 pr-3 font-medium">Time</th>
-                      <th className="py-2 pr-3 font-medium">Target host</th>
-                      <th className="py-2 pr-3 font-medium">Source</th>
-                      <th className="py-2 pr-3 font-medium">Exit</th>
-                      <th className="py-2 pr-3 font-medium">Device</th>
-                      <th className="py-2 pr-3 font-medium">Browser</th>
-                      <th className="py-2 pr-3 font-medium">User-Agent</th>
-                      <th className="py-2 pr-3 font-medium">Status</th>
-                      <th className="py-2 pr-3 font-medium">ms</th>
-                      <th className="py-2 font-medium">Final host</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {clicks.map((click) => (
-                      <tr key={click.id} className="border-b last:border-0">
-                        <td className="text-muted-foreground py-2 pr-3 font-mono text-xs whitespace-nowrap">
-                          {formatWhen(click.ranAt)}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {hostOf(click.target)}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {click.source ?? "—"}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {describeClickExit(click)}
-                        </td>
-                        <td
-                          className="py-2 pr-3 font-mono text-xs"
-                          title={click.userAgent ?? undefined}
-                        >
-                          {click.device ?? "—"}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {click.browser ?? "—"}
-                        </td>
-                        {/* The UA was recorded and queryable all along, but only as
-                            a tooltip on the Device cell — so the panel looked like
-                            it stored none. Show it, truncated; the title carries
-                            the whole string. */}
-                        <td className="py-2 pr-3">
-                          <span
-                            className="block max-w-xs truncate font-mono text-xs"
-                            title={click.userAgent ?? undefined}
+              <div className="grid gap-2">
+                {/* At 390 px the table keeps its width and the scroller moves
+                    it; the hint says so instead of leaving the reader with a
+                    clipped-looking card. */}
+                <p
+                  className="text-muted-foreground text-xs sm:hidden"
+                  data-testid="email-clicks-scroll-hint"
+                >
+                  Scroll the table sideways to see every column.
+                </p>
+                <div
+                  role="group"
+                  aria-label="Click history table, scrollable"
+                  tabIndex={0}
+                  className="overflow-x-auto rounded-lg border focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid="email-clicks-scroll"
+                >
+                  <table className="w-full min-w-max text-sm">
+                    <thead>
+                      <tr className="text-muted-foreground border-b text-left">
+                        {columns.map((column) => (
+                          <th
+                            key={column.id}
+                            className="px-3 py-2 font-medium last:pr-3"
                           >
-                            {click.userAgent ?? "—"}
-                          </span>
-                        </td>
-                        <td className="py-2 pr-3">
-                          <Badge variant={statusBadgeVariant(click.status)}>
-                            {click.status ?? "—"}
-                          </Badge>
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {click.ms ?? "—"}
-                        </td>
-                        <td className="py-2 font-mono text-xs">
-                          {hostOf(click.finalUrl)}
-                        </td>
+                            {column.label}
+                          </th>
+                        ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {clicks.map((click) => (
+                        <tr key={click.id} className="border-b last:border-0">
+                          {columns.map((column) => (
+                            <td
+                              key={column.id}
+                              className={
+                                NO_WRAP_COLUMNS.has(column.id)
+                                  ? "px-3 py-2 font-mono text-xs whitespace-nowrap"
+                                  : "px-3 py-2 font-mono text-xs"
+                              }
+                              title={
+                                column.id === "userAgent"
+                                  ? (click.userAgent ?? undefined)
+                                  : undefined
+                              }
+                            >
+                              {column.id === "userAgent" ? (
+                                <span className="block max-w-56 truncate">
+                                  {clickCell(column.id, click)}
+                                </span>
+                              ) : (
+                                clickCell(column.id, click)
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
+
+            <nav
+              aria-label="Click history pages"
+              className="flex flex-wrap items-center justify-between gap-3 border-t pt-3"
+              data-testid="email-clicks-pages"
+            >
+              <span className="text-muted-foreground font-mono text-xs">
+                Page {page}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={newerHref === null}
+                  render={
+                    newerHref === null ? undefined : <Link href={newerHref} />
+                  }
+                  data-testid="email-clicks-newer"
+                >
+                  Newer
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={olderHref === null}
+                  render={
+                    olderHref === null ? undefined : <Link href={olderHref} />
+                  }
+                  data-testid="email-clicks-older"
+                >
+                  Older
+                </Button>
+              </div>
+            </nav>
           </CardContent>
         </CollapsibleContent>
       </Collapsible>
@@ -1154,7 +1230,6 @@ export function AffiliateControlPanel({
         }}
       >
         <StatusSection check={check} checkError={checkError} />
-        <SourceStatsSection stats={stats} />
         <ControlsSection
           check={check}
           probes={probes}

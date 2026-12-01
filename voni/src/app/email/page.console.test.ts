@@ -98,6 +98,24 @@ test("the duplicate arithmetic ticket 11 listed is gone from the page", () => {
   assert.doesNotMatch(dataBody, /runnerClicksPerDay|grafanaClicksPerDay/);
 });
 
+test("activity is one scope and one server-side page, from the URL", () => {
+  // Ticket 15. `?source=` stays the one scope control and `?page=` reaches
+  // older clicks: the query asks for one row past the page to know whether an
+  // Older link exists, and the links keep the scope.
+  assert.match(dataBody, /parseClickSource\(params\.source\)/);
+  assert.match(dataBody, /const page = parseClickPage\(params\.page\)/);
+  assert.match(
+    dataBody,
+    /listAffiliateClicks\(PAGE_CLICK_LIMIT \+ 1, selectedSource \?\? undefined, page\)/,
+    "the read is a page plus one, so 'older' is a fact, not a guess",
+  );
+  assert.match(dataBody, /clicks\.slice\(0, PAGE_CLICK_LIMIT\)/);
+  assert.match(dataBody, /clickPageHref\(selectedSource, page \+ 1\)/);
+  assert.match(dataBody, /clickPageHref\(selectedSource, page - 1\)/);
+  assert.match(page, /totals=\{state\.clicks\.totals\}/);
+  assert.match(page, /failures=\{state\.clicks\.failures\}/);
+});
+
 test("headings nest page -> section -> card, never inverted", () => {
   assert.equal(
     occurrences(gateBody, "<h1"),

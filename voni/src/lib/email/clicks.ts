@@ -105,6 +105,122 @@ export function parseClickSource(
   );
 }
 
+/**
+ * Which page of history is open. `?page=` is the whole contract: a copied URL
+ * opens the same page, and an absent, repeated, empty or nonsense value is the
+ * newest page rather than an error the reader has to decode.
+ */
+export const CLICK_PAGE_PARAM = "page";
+
+/**
+ * A page number an operator may ask for. The bound is a guard against a
+ * hand-edited URL turning into an absurd offset; it is not a product limit —
+ * 20 rows a page reaches a million clicks well inside it.
+ */
+export const CLICK_PAGE_MAX = 100_000;
+
+/** The 1-based page a `?page=` value asks for; anything unusable is page one. */
+export function parseClickPage(raw: string | string[] | undefined): number {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== "string") return 1;
+  const value = Number.parseInt(first.trim(), 10);
+  if (!Number.isFinite(value) || value < 1) return 1;
+  return Math.min(value, CLICK_PAGE_MAX);
+}
+
+/**
+ * The link to one page of one scope. Page one omits the parameter, and the
+ * scope is carried through, so "Older" never drops the filter the reader chose.
+ */
+export function clickPageHref(
+  producer: ClickProducer | null,
+  page: number,
+): string {
+  const params = new URLSearchParams();
+  if (producer !== null) params.set(CLICK_SOURCE_PARAM, producer);
+  const bounded = Math.min(Math.max(1, Math.trunc(page)), CLICK_PAGE_MAX);
+  if (bounded > 1) params.set(CLICK_PAGE_PARAM, String(bounded));
+  const query = params.toString();
+  return query === "" ? "/email" : `/email?${query}`;
+}
+
+/**
+ * One table column, named by an id the panel renders and a label it shows.
+ *
+ * The set is not fixed: a scope shows the columns it can fill, so no reader has
+ * to interpret a column that is empty in every row.
+ */
+export type ClickTableColumnId =
+  | "time"
+  | "target"
+  | "source"
+  | "exit"
+  | "device"
+  | "browser"
+  | "userAgent"
+  | "status"
+  | "ms"
+  | "finalHost";
+
+export type ClickTableColumn = {
+  id: ClickTableColumnId;
+  label: string;
+};
+
+export const CLICK_TABLE_COLUMNS: readonly ClickTableColumn[] = [
+  { id: "time", label: "Time" },
+  { id: "target", label: "Target host" },
+  { id: "source", label: "Source" },
+  { id: "exit", label: "Exit" },
+  { id: "device", label: "Device" },
+  { id: "browser", label: "Browser" },
+  { id: "userAgent", label: "User-Agent" },
+  { id: "status", label: "Status" },
+  { id: "ms", label: "ms" },
+  { id: "finalHost", label: "Final host" },
+];
+
+/**
+ * Whether the scope's clicks can carry an exit at all. Grafana reports a status
+ * and never an exit; a one-off click runs from voni's own server, so it leaves
+ * no proxy exit either. Only the browser runner does.
+ */
+function scopeRecordsExit(scope: ClickProducer | null): boolean {
+  return scope === null || scope === "github";
+}
+
+/** The two observations that decide whether a scope recorded a status. */
+export type ClickStatusEvidence = {
+  /** The rows the table is about to render. */
+  rows: readonly { status: number | null }[];
+  /** The scope's grouped status buckets for the window. */
+  byStatus: readonly { status: number | null; count?: number }[];
+};
+
+/**
+ * The columns for one scope, chosen rather than fixed.
+ *
+ * An exit column only where the producer records exits (never for Grafana or a
+ * one-off click), and a status column only where a status was actually
+ * recorded — a column that would say "not recorded" in every row is a column of
+ * noise, so it is dropped. Where the column is shown, a row without a status
+ * says so in words (the panel renders it), never an empty pill.
+ */
+export function clickTableColumns(
+  scope: ClickProducer | null,
+  evidence: ClickStatusEvidence,
+): ClickTableColumn[] {
+  const statusRecorded =
+    evidence.rows.some((row) => row.status !== null) ||
+    evidence.byStatus.some((row) => row.status !== null);
+
+  return CLICK_TABLE_COLUMNS.filter(
+    (column) =>
+      (column.id !== "exit" || scopeRecordsExit(scope)) &&
+      (column.id !== "status" || statusRecorded),
+  );
+}
+
 /** A chip as the panel renders it: its link, and whether it is the open view. */
 export type ClickSourceChipView = ClickSourceChip & {
   href: string;
@@ -198,18 +314,23 @@ export async function recordAffiliateClick(
 
 /**
  * One page of click history, newest first. `producer` narrows it to one source;
- * the `(producer, ran_at desc)` index is what serves that without sorting every
- * producer's history.
+ * `page` is the 1-based offset page, so older clicks are reachable instead of
+ * being capped at the newest handful. The `(producer, ran_at desc)` index is
+ * what serves both without sorting every producer's history.
  *
  * Exported separately from `listAffiliateClicks` so the query can be inspected
- * without a database: a test can prove the predicate and the ordering, which is
- * the observable contract, rather than needing a live Postgres.
+ * without a database: a test can prove the predicate, the ordering and the
+ * offset, which is the observable contract, rather than needing a live Postgres.
  */
 export function affiliateClicksPage(
   limit: number = AFFILIATE_CLICK_DEFAULT_LIMIT,
   producer?: ClickProducer,
+  page: number = 1,
 ) {
-  return db
+  const size = clampClickLimit(limit);
+  const offset = (parseClickPage(String(page)) - 1) * size;
+
+  const query = db
     .select({
       id: affiliateClicks.id,
       target: affiliateClicks.target,
@@ -233,14 +354,19 @@ export function affiliateClicksPage(
     .from(affiliateClicks)
     .where(producer === undefined ? undefined : eq(affiliateClicks.producer, producer))
     .orderBy(desc(affiliateClicks.ranAt))
-    .limit(clampClickLimit(limit));
+    .limit(size);
+
+  // Page one is the plain newest page: an `offset 0` clause is noise, and a
+  // test that cannot see one can prove the unbounded case is unchanged.
+  return offset === 0 ? query : query.offset(offset);
 }
 
 export async function listAffiliateClicks(
   limit: number = AFFILIATE_CLICK_DEFAULT_LIMIT,
   producer?: ClickProducer,
+  page: number = 1,
 ): Promise<AffiliateClickRow[]> {
-  return affiliateClicksPage(limit, producer);
+  return affiliateClicksPage(limit, producer, page);
 }
 
 /**

@@ -303,29 +303,6 @@ export function LivePanel({ initial }: LivePanelProps) {
           </ul>
         </section>
 
-        <section aria-label="Failures by reason" className="grid gap-2">
-          <h4 className="text-sm font-medium">Failures · last 24 hours</h4>
-          {snapshot.failures.length === 0 ? (
-            <p className="text-muted-foreground text-sm">
-              No failure reason was recorded.
-            </p>
-          ) : (
-            <ul className="grid gap-1 text-sm" data-testid="email-live-failures">
-              {snapshot.failures.map((failure) => (
-                <li
-                  key={failure.reason}
-                  className="flex items-baseline justify-between gap-3"
-                >
-                  <span className="font-mono text-xs">{failure.reason}</span>
-                  <span className="font-mono text-xs tabular-nums">
-                    × {failure.count}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
         <div className="grid gap-2 border-t pt-4">
           <p className="text-sm" data-testid="email-live-dispatch">
             Last dispatch:{" "}

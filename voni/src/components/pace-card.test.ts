@@ -55,6 +55,40 @@ test("every number the card shows is a field of the derived pace", () => {
   assert.doesNotMatch(card, /measuredLastHour/);
 });
 
+test("the card has one pacing computation, not a second one beside the preview", () => {
+  // Ticket 14. The "Configured" description used to re-plan the saved rate
+  // inline, so the panel had two pacing computations and could describe the
+  // aggregate as a different schedule. The digest is the derived figure; the
+  // only remaining plan is the draft preview of what a save would do.
+  assert.equal(
+    (card.match(/planPace\(/g) ?? []).length,
+    1,
+    "one plan: the draft the preview describes",
+  );
+  assert.equal(
+    (card.match(/describePace\(/g) ?? []).length,
+    1,
+    "one description, of the draft",
+  );
+  assert.match(
+    card,
+    /const currentPerDay = pace\.configured/,
+    "the shown rate is the derived one",
+  );
+  assert.doesNotMatch(card, /describePace\(\s*planPace\(/, "no inline re-plan");
+  assert.doesNotMatch(card, /currentPerDay \|\| minPerDay/);
+  assert.doesNotMatch(card, /clicksPerDay\(/, "no local day arithmetic");
+});
+
+test("the pace card carries no second enabled indicator", () => {
+  // Ticket 13: the GitHub source's enabled state is its header badge, once.
+  // This card's "Running / Paused" chip was a second rendering of the same
+  // switch, which is exactly the reconciliation the ticket removes.
+  assert.doesNotMatch(card, /"Running"\s*:/);
+  assert.doesNotMatch(card, /"Paused"\s*:/);
+  assert.doesNotMatch(card, /settings\?\.enabled/);
+});
+
 test("saving shows a pending state and a toast, never a silent reset", () => {
   assert.match(card, /<LoadingButton/);
   assert.match(card, /pending=\{saving\}/);

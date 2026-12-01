@@ -14,8 +14,11 @@ import {
   affiliateClicksPage,
   assertClickTarget,
   clampClickLimit,
+  clickPageHref,
   clickSourceChips,
   clickStatsWhere,
+  clickTableColumns,
+  parseClickPage,
   parseClickSource,
   recordAffiliateClick,
   runnerClicksSincePage,
@@ -361,6 +364,112 @@ test("runner summary: an OS that never reported is empty, not a zeroed success",
 test("history rows carry the pass id the runner wrote", () => {
   const { sql } = affiliateClicksPage(10).toSQL();
   assert.match(sql, /select .*"pass_id"/, "the column is read back, not just stored");
+});
+
+/**
+ * Ticket 15: the activity table is scoped and paginated.
+ *
+ * The table used to render ten fixed columns and only the newest twenty rows.
+ * A scope now chooses the columns it can fill — an exit only where a producer
+ * records one, a status only where the scope observed one — and the page is a
+ * server-side offset, so older clicks are reachable. These assertions are the
+ * pure contract; the panel's rendering is checked beside it.
+ */
+test("pagination: a page is a bounded, positive, whole number", () => {
+  for (const raw of [undefined, "", "  ", "abc", "0", "-3", "NaN"]) {
+    assert.equal(parseClickPage(raw), 1, `${JSON.stringify(raw)} is page one`);
+  }
+  assert.equal(parseClickPage("2"), 2);
+  assert.equal(parseClickPage("2.9"), 2, "a fractional page truncates");
+  assert.equal(parseClickPage(["4", "5"]), 4, "the first repeat decides");
+  assert.equal(
+    parseClickPage(String(Number.MAX_SAFE_INTEGER)),
+    100_000,
+    "an absurd page is clamped, not handed to the query as an offset",
+  );
+});
+
+test("pagination: page links keep the one scope control", () => {
+  assert.equal(clickPageHref(null, 1), "/email", "page one needs no parameter");
+  assert.equal(clickPageHref(null, 2), "/email?page=2");
+  assert.equal(clickPageHref("grafana", 1), "/email?source=grafana");
+  assert.equal(
+    clickPageHref("github", 3),
+    "/email?source=github&page=3",
+    "a page link never loses the scope",
+  );
+});
+
+test("pagination: the query offsets by whole pages and page one has none", () => {
+  const third = affiliateClicksPage(20, "github", 3).toSQL();
+  assert.match(third.sql, /offset\s+\$\d+/i);
+  assert.match(
+    third.sql,
+    /order by\s+"affiliate_clicks"\."ran_at"\s+desc/i,
+    "every page is newest first",
+  );
+  assert.ok(
+    third.params.includes(40),
+    `page 3 of 20 offsets by 40 (got ${JSON.stringify(third.params)})`,
+  );
+
+  const first = affiliateClicksPage(20, "github", 1).toSQL();
+  assert.doesNotMatch(first.sql, /offset/i, "page one is the plain newest page");
+});
+
+test("activity columns: Grafana never carries an exit column", () => {
+  const ids = clickTableColumns("grafana", {
+    rows: [{ status: 200 }],
+    byStatus: [{ status: 200, count: 1 }],
+  }).map((column) => column.id);
+
+  assert.ok(!ids.includes("exit"), "Grafana rows record no exit at all");
+  assert.ok(ids.includes("status"), "Grafana records a status for every row");
+  assert.deepEqual(
+    ids,
+    ["time", "target", "source", "device", "browser", "userAgent", "status", "ms", "finalHost"],
+  );
+});
+
+test("activity columns: a status column exists only where a status was recorded", () => {
+  const unrecorded = clickTableColumns(null, {
+    rows: [{ status: null }, { status: null }],
+    byStatus: [{ status: null, count: 20 }],
+  }).map((column) => column.id);
+
+  assert.ok(
+    !unrecorded.includes("status"),
+    "a column that says 'not recorded' in every row is dropped",
+  );
+
+  const recorded = clickTableColumns("github", {
+    rows: [{ status: null }, { status: 200 }],
+    byStatus: [{ status: 200, count: 1 }],
+  }).map((column) => column.id);
+  assert.ok(recorded.includes("status"), "one recorded status keeps the column");
+  assert.ok(recorded.includes("exit"), "GitHub records exits");
+});
+
+test("activity columns: an unscoped table carries what any producer can fill", () => {
+  const ids = clickTableColumns(null, {
+    rows: [{ status: 200 }],
+    byStatus: [{ status: 200, count: 1 }],
+  }).map((column) => column.id);
+
+  assert.ok(ids.includes("exit"), "GitHub's exits are part of All");
+  assert.ok(ids.includes("status"));
+  assert.deepEqual(
+    ids,
+    ["time", "target", "source", "exit", "device", "browser", "userAgent", "status", "ms", "finalHost"],
+  );
+});
+
+test("activity columns: a one-off click runs from the server, so it has no exit", () => {
+  const ids = clickTableColumns("oneoff", {
+    rows: [{ status: 200 }],
+    byStatus: [{ status: 200, count: 1 }],
+  }).map((column) => column.id);
+  assert.ok(!ids.includes("exit"));
 });
 
 test("runner summary: coverage is the most recent pass, measured alone", () => {

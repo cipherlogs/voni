@@ -69,6 +69,43 @@ test("the page adds no day arithmetic of its own", () => {
   assert.doesNotMatch(rendered, /totalClicksPerDay|grafanaVolume|githubVolume/);
 });
 
+test("the console has exactly one clicks-per-day sum, in the derivation", () => {
+  // Ticket 14's red case: a second clicks-per-day sum anywhere in the panels
+  // lets the aggregate and a source disagree. The derivation owns the number;
+  // the only remaining call in a component is the Grafana chart's bars, which
+  // plots the same function for the intervals the form offers.
+  const read = (name: string): string =>
+    readFileSync(new URL(`../../components/${name}`, import.meta.url), "utf8");
+
+  const sums = ["pace-card.tsx", "targets-card.tsx", "github-source-card.tsx", "affiliate-control-panel.tsx"]
+    .map((name) => [name, (read(name).match(/clicksPerDay\(/g) ?? []).length] as const);
+
+  assert.deepEqual(
+    sums,
+    [
+      ["pace-card.tsx", 0],
+      ["targets-card.tsx", 0],
+      ["github-source-card.tsx", 0],
+      // The chart's seven bars, built from one call site and read by the preview.
+      ["affiliate-control-panel.tsx", 1],
+    ],
+    "a panel that sums a rate again can disagree with the aggregate",
+  );
+
+  // And the aggregate itself is the derived field, not a sum of the source
+  // headers: the pace card's configured rate is the same value.
+  assert.match(controlData, /volume=\{state\.volume\}/);
+  assert.match(controlData, /pace=\{state\.pace\}/);
+  assert.match(
+    controlData,
+    /clicksPerDay=\{state\.sources\.grafana\.clicksPerDay\}/,
+  );
+  assert.match(
+    controlData,
+    /clicksPerDay=\{state\.sources\.github\.clicksPerDay\}/,
+  );
+});
+
 test("the imported functions still produce the spec's numbers", () => {
   // GitHub: a 60 s segment plus a 60 s restart gap over 12 h, four targets,
   // three OSes: 360 cycles x 3 x 4 clicks.

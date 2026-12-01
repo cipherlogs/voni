@@ -44,8 +44,10 @@ import { VoniLogo } from "@/components/voni-logo";
 import { listAffiliateTargets } from "@/lib/email/targets";
 import {
   affiliateClickStats,
+  clickPageHref,
   clickSourceChips,
   listAffiliateClicks,
+  parseClickPage,
   parseClickSource,
   runnerClicksSince,
   summariseRunnerClicks,
@@ -152,6 +154,8 @@ function toProbeViews(probes: Probe[]): ProbeView[] {
  */
 type EmailSearchParams = {
   source?: string | string[];
+  /** The activity table's server-side page; absent is the newest page. */
+  page?: string | string[];
 };
 
 /** Title, one line of copy, the password form. Nothing else is rendered. */
@@ -292,6 +296,9 @@ async function EmailControlData({
   // missing `?source=` is All.
   const selectedSource = parseClickSource(params.source);
   const sourceChips = clickSourceChips(selectedSource);
+  // The activity table's page, resolved here with the scope: both come from the
+  // URL, and both feed one query and the two page links below.
+  const page = parseClickPage(params.page);
 
   const id = resolveCheckId(await secret("EMAIL_CLICK_CHECK_ID"));
   // The click window is measured from the request, so the boundary comes from
@@ -328,7 +335,9 @@ async function EmailControlData({
       now,
       selectedSource ?? undefined,
     ),
-    listAffiliateClicks(PAGE_CLICK_LIMIT, selectedSource ?? undefined),
+    // One row past the page tells the panel whether an Older link exists,
+    // without counting a five-figure table on every render.
+    listAffiliateClicks(PAGE_CLICK_LIMIT + 1, selectedSource ?? undefined, page),
     // Adds and pauses land here, not in the repository: this read is the list
     // both click producers use, so the card shows what will actually run.
     listAffiliateTargets(),
@@ -390,7 +399,8 @@ async function EmailControlData({
       avgMs: surfaceStats.avgMs,
       byDevice: surfaceStats.byDevice,
     },
-    rows: clicks,
+    // The extra row only answers "is there an older page"; it is not rendered.
+    rows: clicks.slice(0, PAGE_CLICK_LIMIT),
     github: githubConfig,
     proxySettings,
     proxyHealth,
@@ -406,6 +416,7 @@ async function EmailControlData({
   // and the runner summary — read the same active rows. The count itself is
   // `state.targets.activeCount`; nothing here recounts it.
   const activeRows = state.targets.rows.filter((target) => target.enabled);
+  const hasOlderClicks = clicks.length > PAGE_CLICK_LIMIT;
   const githubSummary = summariseRunnerClicks(
     githubClicks,
     activeRows.map((target) => target.url),
@@ -443,7 +454,6 @@ async function EmailControlData({
           targets={state.targets.rows}
           activeCount={state.targets.activeCount}
           volume={state.volume}
-          sources={state.sources}
           addTarget={addTarget}
           toggleTarget={toggleTarget}
           removeTarget={removeTarget}
@@ -535,9 +545,15 @@ async function EmailControlData({
         </h2>
         <LivePanel initial={live} />
         <ClickSurface
-          stats={state.clicks.totals}
+          totals={state.clicks.totals}
+          failures={state.clicks.failures}
           clicks={state.clicks.rows}
           sources={sourceChips}
+          page={page}
+          olderHref={
+            hasOlderClicks ? clickPageHref(selectedSource, page + 1) : null
+          }
+          newerHref={page > 1 ? clickPageHref(selectedSource, page - 1) : null}
         />
       </section>
     </div>

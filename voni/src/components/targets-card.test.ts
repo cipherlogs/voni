@@ -93,15 +93,17 @@ test("each write control is a LoadingButton with its own pending flag", () => {
  * cannot be read, and that pausing everything is one labelled act rather than
  * an unlabelled spinner.
  */
-test("the header states the one derived total across enabled sources", () => {
+test("the header states the one derived volume with its basis, from ConsoleState", () => {
+  // Ticket 13/14. The line used to be assembled here — "Total N clicks/day
+  // across M enabled sources" plus a second per-source breakdown that rendered
+  // `clicksPerDay ?? 0`, so an unreadable Grafana check printed 0. The one
+  // sentence now comes from the derivation, which names every source and the
+  // gap when one could not be read.
   assert.match(card, /data-testid="email-targets-volume"/);
-  assert.match(card, /volume\.clicksPerDay/, "the total is the derived figure");
-  assert.match(card, /clicks\/day/);
+  assert.match(card, /\{volume\.basis\}/, "the derived basis is the one line");
+  assert.doesNotMatch(card, /clicksPerDay \?\? 0/, "an unreadable rate is not zero");
+  assert.doesNotMatch(card, /describeSource|sourceRows/, "no second per-source line");
   assert.match(card, /volume: ConsoleVolume/, "the card takes the derived volume");
-  // A short per-source breakdown follows the total, from the same derivation.
-  assert.match(card, /const sourceRows = Object\.values\(sources\)/);
-  assert.match(card, /sourceRows\.map\(describeSource\)/);
-  assert.match(card, /source\.label/);
   assert.match(
     card,
     /activeCount: number/,
@@ -110,34 +112,13 @@ test("the header states the one derived total across enabled sources", () => {
   assert.doesNotMatch(card, /targets\.filter\(/, "the card keeps no count of its own");
 });
 
-test("a failed Grafana read makes the total Unavailable, never zero", () => {
-  assert.match(
-    card,
-    /const grafanaUnreadable = sources\.grafana\.state === "unavailable"/,
-    "the state's own word decides the branch",
-  );
-  assert.match(
-    card,
-    /grafanaUnreadable[\s\S]*?Unavailable/,
-    "the unavailable branch renders the word",
-  );
-  assert.match(
-    card,
-    /unknown\s+rather than zero/,
-    "and says why the number is missing",
-  );
-  assert.match(
-    card,
-    /if \(source\.state === "unavailable"\) return `\$\{source\.label\} unavailable`/,
-    "the per-source breakdown distinguishes unavailable from paused",
-  );
-});
-
-test("a disabled source is shown as paused, contributing nothing", () => {
-  assert.match(
-    card,
-    /if \(source\.state === "disabled"\) return `\$\{source\.label\} paused`/,
-  );
+test("a disabled source contributes zero through the derivation, not an unavailable total", () => {
+  // The basis names the source's own figure, so a disabled source reads as 0 in
+  // that clause while the total stays the other source's number. There is no
+  // "paused" branch here to disagree with the header badge.
+  assert.doesNotMatch(card, /state === "disabled"/);
+  assert.doesNotMatch(card, /state === "unavailable"/);
+  assert.doesNotMatch(card, /Unavailable/);
 });
 
 test("Pause all is beside the aggregate line and posts to its own action", () => {

@@ -31,12 +31,11 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { PauseAllState, PauseOutcome } from "@/app/email/actions";
-import { formatCount, useActionToast, useIntentActionState } from "@/components/action-feedback";
-import type {
-  ConsoleSourceId,
-  ConsoleVolume,
-  SourceView,
-} from "@/lib/email/console-state";
+import {
+  useActionToast,
+  useIntentActionState,
+} from "@/components/action-feedback";
+import type { ConsoleVolume } from "@/lib/email/console-state";
 import type { TargetState, TargetView } from "@/lib/email/target-state";
 import { targetHost } from "@/lib/email/target-url";
 
@@ -60,8 +59,6 @@ export type TargetsCardProps = {
   activeCount: number;
   /** The one derived volume figure and the sentence that names it. */
   volume: ConsoleVolume;
-  /** Each source's own state and rate, from the same derivation. */
-  sources: Record<ConsoleSourceId, SourceView>;
   addTarget: (previous: TargetState, formData: FormData) => Promise<TargetState>;
   toggleTarget: (
     previous: TargetState,
@@ -81,13 +78,6 @@ const TARGET_ERROR_TITLE = "Could not update targets";
 
 const INITIAL: TargetState = { ok: false };
 const INITIAL_PAUSE: PauseAllState = { ok: false };
-
-/** One clause of the breakdown: unavailable, paused, or a number. */
-function describeSource(source: SourceView): string {
-  if (source.state === "unavailable") return `${source.label} unavailable`;
-  if (source.state === "disabled") return `${source.label} paused`;
-  return `${source.label} ${formatCount(source.clicksPerDay ?? 0)}`;
-}
 
 /** Pause all's per-source sentences, so a failure is words, not a spinner. */
 function grafanaLine(outcome: PauseOutcome): string {
@@ -258,11 +248,9 @@ function TargetRow({
  */
 function PauseAllControl({
   volume,
-  sources,
   pauseAll,
 }: {
   volume: ConsoleVolume;
-  sources: TargetsCardProps["sources"];
   pauseAll: TargetsCardProps["pauseAll"];
 }) {
   const [state, pauseAction, pausingAll] = useActionState(
@@ -290,35 +278,15 @@ function PauseAllControl({
       ),
   });
 
-  const sourceRows = Object.values(sources);
-  const enabledCount = sourceRows.filter(
-    (source) => source.state === "enabled",
-  ).length;
-  const grafanaUnreadable = sources.grafana.state === "unavailable";
-
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        {/* One sentence from the one derivation: it names the figure and every
+            source that made it, and says so when a source could not be read.
+            Assembling this line here is how a disabled source became a zero and
+            an unreadable check became "0 from Grafana". */}
         <p className="text-sm" data-testid="email-targets-volume">
-          {grafanaUnreadable ? (
-            <>
-              Total <span className="font-medium">Unavailable</span> —
-              Grafana&apos;s check could not be read, so the total is unknown
-              rather than zero.
-            </>
-          ) : (
-            <>
-              Total{" "}
-              <span className="font-medium">
-                {formatCount(volume.clicksPerDay)} clicks/day
-              </span>{" "}
-              across {enabledCount} enabled source
-              {enabledCount === 1 ? "" : "s"}.
-            </>
-          )}
-          <span className="text-muted-foreground mt-1 block font-mono text-xs">
-            {sourceRows.map(describeSource).join(" · ")}
-          </span>
+          {volume.basis}
         </p>
 
         <div className="grid justify-items-end gap-1">
@@ -363,7 +331,6 @@ export function TargetsCard({
   targets,
   activeCount,
   volume,
-  sources,
   addTarget,
   toggleTarget,
   removeTarget,
@@ -397,11 +364,7 @@ export function TargetsCard({
           {/* The aggregate sits in the header, not the body: a source's number
               and the sum are the two facts a collapsed card may never hide. */}
           <div className="col-span-full w-full">
-            <PauseAllControl
-              volume={volume}
-              sources={sources}
-              pauseAll={pauseAll}
-            />
+            <PauseAllControl volume={volume} pauseAll={pauseAll} />
           </div>
         </CardHeader>
 

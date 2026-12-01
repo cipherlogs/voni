@@ -42,8 +42,9 @@ test("the click table shows the User-Agent it already stores", () => {
   // Every row has a UA in Postgres and in the query, but the table only offered
   // it as a tooltip on the Device cell, so the panel read as "no UA recorded"
   // while 7,317 rows carried one. A stored value with no column is invisible.
-  assert.match(panel, /<th[^>]*>User-Agent<\/th>/);
-  assert.match(panel, /\{click\.userAgent \?\? "—"\}/);
+  assert.match(panel, /case "userAgent":/);
+  assert.match(panel, /return click\.userAgent \?\? "—";/);
+  assert.match(panel, /\{column\.label\}/, "the header is the column's label");
 });
 
 test("the Grafana card no longer chooses the rotation mode", () => {
@@ -137,15 +138,157 @@ test("the shared click table filters by link chips, not client state", () => {
   assert.doesNotMatch(panel, /<Tabs/);
 });
 
-test("the Grafana card prints its own 24-hour numbers when expanded", () => {
-  assert.match(panel, /<SourceStatsSection stats=\{stats\} \/>/);
-  assert.match(panel, /data-testid="email-control-grafana-stats"/);
-  // Both surfaces read the same block, so the card and the table cannot show
-  // two different visual languages for the same counts.
+test("the Grafana card states no 24-hour total of its own", () => {
+  // Ticket 13. The card used to print its own "Last 24 hours" block, a second
+  // total beside the console's scoped one. A scope's total now renders once, in
+  // the activity header, from the derived state — so the card body carries the
+  // check's facts and controls only.
+  assert.doesNotMatch(panel, /<SourceStatsSection/);
+  assert.doesNotMatch(panel, /data-testid="email-control-grafana-stats"/);
   assert.equal(
-    panel.split("<StatsBlock stats={stats} />").length - 1,
-    2,
-    "the card's inline stats and the shared table share one block",
+    panel.split('label="24h total"').length - 1,
+    1,
+    'one "24h total" label: the scope block in the activity surface',
+  );
+  // The activity surface reads the derived totals, not a card-local aggregate.
+  assert.match(
+    panel,
+    /export function ClickSurface\(\{\s*totals,/,
+    "the shared surface takes the derived window totals",
+  );
+  assert.match(panel, /\{totals\.total\} clicks/);
+  assert.match(panel, /<StatsBlock totals=\{totals\} \/>/);
+  assert.equal(
+    panel.split("<StatsBlock").length - 1,
+    1,
+    "one totals block, in the one surface that shows a scope",
+  );
+});
+
+test("the Grafana card shows its enabled state once", () => {
+  // Ticket 13. `state` was a second enabled indicator beside the header badge,
+  // and the toggle's surrounding sentence repeated it a third time.
+  assert.doesNotMatch(
+    panel,
+    /<StatusField label="state">/,
+    "the body does not restate the header's enabled badge",
+  );
+  assert.match(
+    panel,
+    /status:\s*\n?\s*check === null\s*\n?\s*\?\s*\{ label: "Unavailable", variant: "destructive" \}/,
+    "the header badge is the one enabled indicator",
+  );
+  assert.doesNotMatch(panel, /"Stops Grafana from running this check/);
+  assert.doesNotMatch(panel, /"Starts the check again with its saved interval/);
+});
+
+test("the volume chart fills its card from one set of bars", () => {
+  // Ticket 14. The chart was a fixed 240x20 SVG (7 rows) inside `max-w-sm`, so
+  // it occupied 384 px of a 1120 px card. It is now a full-width layout, and the
+  // preview reads the same bars instead of summing a second time.
+  assert.doesNotMatch(panel, /max-w-sm/, "the chart is not capped at 384 px");
+  assert.doesNotMatch(panel, /CHART_WIDTH|CHART_HEIGHT|CHART_ROW_HEIGHT/);
+  assert.doesNotMatch(panel, /viewBox=/, "no fixed SVG geometry to sit in a corner");
+  assert.equal(
+    (panel.match(/clicksPerDay\(/g) ?? []).length,
+    1,
+    "one computation: the bars every consumer reads",
+  );
+  assert.match(panel, /function volumeBars\(/, "the bars are built once");
+  assert.match(panel, /const bars = volumeBars\(/, "the panel builds them");
+  assert.match(
+    panel,
+    /const perDay =\s*bars\.find/,
+    "the preview reads the selected bar instead of summing again",
+  );
+  assert.match(panel, /className="grid w-full gap-2"/, "the chart uses its width");
+});
+
+test("the activity table picks its columns per scope instead of fixing ten", () => {
+  const surface = clickSurface();
+
+  assert.match(
+    surface,
+    /clickTableColumns\(/,
+    "the columns come from the scope's own shape",
+  );
+  assert.doesNotMatch(
+    surface,
+    /<th[^>]*>Final host<\/th>/,
+    "no hand-written ten-column header can drift from the scope",
+  );
+  // The cells are chosen by column id, so a dropped column is dropped in both
+  // the head and every row at once.
+  assert.match(surface, /columns\.map\(/);
+  assert.match(surface, /switch \(column\.id\)|column\.id ===/);
+});
+
+test("an absent status reads 'not recorded', never an empty pill", () => {
+  assert.match(panel, />\s*not recorded\s*</);
+  assert.doesNotMatch(
+    panel,
+    /\{click\.status \?\? "—"\}/,
+    "a missing status is not an em dash in a status pill",
+  );
+});
+
+test("an absent exit keeps the repo's own words", () => {
+  assert.match(
+    panel,
+    /describeClickExit\(click\)/,
+    "Grafana and manual rows explain the absence with the shared attribution",
+  );
+});
+
+test("older clicks are reachable through a server-side page link", () => {
+  const surface = clickSurface();
+  assert.match(surface, /newerHref/);
+  assert.match(surface, /olderHref/);
+  assert.match(surface, /data-testid="email-clicks-older"/);
+  assert.match(surface, /data-testid="email-clicks-newer"/);
+  assert.match(surface, /Page \{page\}/);
+  assert.match(
+    surface,
+    /<Link href=\{olderHref\} \/>/,
+    "the Older control is a real link, not client state",
+  );
+});
+
+test("failure reasons are grouped once, for the scope being shown", () => {
+  const surface = clickSurface();
+  assert.match(surface, /\{failures\.map\(/, "the derived groups render");
+  assert.match(surface, /failureWords\(failure\.reason\)/, "in operator words");
+  assert.match(surface, /× \{failure\.count\}/, "with each group's count once");
+
+  const live = readFileSync(
+    new URL("./live-panel.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    live,
+    /email-live-failures|Failures · last 24 hours/,
+    "the live panel no longer repeats the failure list beside the scope's",
+  );
+});
+
+test("the table scrolls at 390 px with a visible hint, inside the card", () => {
+  const surface = clickSurface();
+  assert.match(
+    surface,
+    /data-testid="email-clicks-scroll"/,
+    "the table has its own scroller",
+  );
+  assert.match(surface, /overflow-x-auto/);
+  assert.match(
+    surface,
+    /data-testid="email-clicks-scroll-hint"/,
+    "a phone-sized view is told it can scroll",
+  );
+  assert.match(surface, /sm:hidden/, "the hint is for the narrow viewport");
+  assert.match(
+    surface,
+    /<table className="w-full min-w-max text-sm">/,
+    "the table keeps its width and lets the scroller move it",
   );
 });
 
@@ -244,7 +387,7 @@ test("a collapsed clicks card still shows the volume and the worst health", () =
   assert.ok(contentAt > 0, "the card has a foldable body");
 
   for (const [fact, label] of [
-    ["{stats.total} clicks", "the total clicks"],
+    ["{totals.total} clicks", "the total clicks"],
     ["health.label", "the worst health label"],
   ] as const) {
     const at = surface.indexOf(fact);

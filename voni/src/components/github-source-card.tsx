@@ -39,7 +39,6 @@ import {
   RUNNER_OSES,
   WINDOW_SECONDS,
   CLICKS_PER_SEGMENT_BUDGET,
-  clicksPerDay,
   clicksPerSegment,
   deadAfterSeconds,
   insideWindow,
@@ -57,15 +56,16 @@ import { targetHost } from "@/lib/email/target-url";
  * a run is the click rows the runner posted.
  *
  * The header facts come from the shared `SourceCard` shell and stay outside
- * the collapsed body: enabled state, the volume `clicksPerDay` computes, and
- * the worst-OS status. Opening the card adds detail, never the one number or
+ * the collapsed body: enabled state, the volume the console derived, and the
+ * worst-OS status. Opening the card adds detail, never the one number or
  * failure a collapsed card is allowed to hide.
  *
  * The controls post to actions that arrive as props, so the page stays the one
  * place that knows which server functions exist. Each write control owns its
  * pending state: saving the schedule never disables the enable button and vice
- * versa. The preview beside the selects is computed from the values about to be
- * saved, through the same `clicksPerDay` the header and ticker use.
+ * versa. The preview beside the selects describes the values about to be saved
+ * in passes and targets; it quotes no daily rate of its own, because the one
+ * clicks-per-day figure is the derived header value.
  *
  * Locked is presentation only; both actions re-check the control cookie in
  * their own bodies.
@@ -400,15 +400,18 @@ function osStatus(
 }
 
 /**
- * The worst OS status, in the order the ticket fixes:
- * disabled, outside active hours, then any OS never run, any stale, else live.
+ * The worst OS status, in the order the ticket fixes: outside active hours,
+ * then any OS never run, any stale, else live.
+ *
+ * The enabled switch is deliberately absent: it is the header's status badge,
+ * and a second badge saying "Disabled" beside it was the duplicate ticket 13
+ * removed. When the source is off, the card says its runs are not scheduled;
+ * health only describes what a scheduled run did.
  */
 function worstHealth(
-  enabled: boolean,
   outsideWindow: boolean,
   statuses: readonly OsStatus[],
 ): SourceCardSummary["health"] {
-  if (!enabled) return { label: "Disabled", variant: "outline" };
   if (outsideWindow) {
     return { label: "Outside active hours", variant: "outline" };
   }
@@ -526,15 +529,6 @@ export function GithubSourceCard({
     config !== null &&
     enabled &&
     !insideWindow(now, config.windowSeconds, config.windowStartHour);
-  // The number the operator sees before saving, from the same formula.
-  const previewPerDay = clicksPerDay(
-    draftInterval,
-    draftWindow,
-    draftSegment,
-    draftRestart,
-    targetCount,
-    RUNNER_OSES.length,
-  );
   const previewPerSegment = clicksPerSegment(
     draftInterval,
     draftSegment,
@@ -585,7 +579,9 @@ export function GithubSourceCard({
         },
         health: !configured
           ? { label: "Not configured", variant: "destructive" }
-          : worstHealth(enabled, outsideWindow, statuses),
+          : !enabled
+            ? { label: "Not scheduled", variant: "outline" }
+            : worstHealth(outsideWindow, statuses),
       }}
     >
       {config === null ? (
@@ -790,20 +786,17 @@ export function GithubSourceCard({
               </FieldGroup>
 
               <p className="text-sm" data-testid="email-github-preview">
-                <span className="font-medium">
-                  {formatCount(previewPerDay)}
-                </span>{" "}
-                clicks/day with this pace
+                This saves <span className="font-medium">{draftPasses}</span>{" "}
+                pass{draftPasses === 1 ? "" : "es"} of{" "}
+                {formatInterval(draftInterval)} each, over{" "}
+                {formatWindow(draftWindow)} from{" "}
+                {formatStartHour(draftStartHour)}, clicking {targetCount} target
+                {targetCount === 1 ? "" : "s"} from {RUNNER_OSES.length} OSes,
+                capped at {CLICKS_PER_SEGMENT_BUDGET} clicks per runner by the
+                exit budget.{" "}
                 <span className="text-muted-foreground">
-                  {" "}
-                  — {draftPasses} pass{draftPasses === 1 ? "" : "es"} of{" "}
-                  {formatInterval(draftInterval)} each, over{" "}
-                  {formatWindow(draftWindow)} from{" "}
-                  {formatStartHour(draftStartHour)}, clicking {targetCount}{" "}
-                  target{targetCount === 1 ? "" : "s"} from{" "}
-                  {RUNNER_OSES.length} OSes, capped at{" "}
-                  {CLICKS_PER_SEGMENT_BUDGET} clicks per runner by the exit
-                  budget.
+                  The header&apos;s clicks/day is the saved schedule — the one
+                  figure the console derives — not this draft.
                 </span>
               </p>
 
@@ -851,22 +844,11 @@ export function GithubSourceCard({
                 {enabled ? "Disable source" : "Enable source"}
               </LoadingButton>
               <p className="text-muted-foreground text-sm">
-                {enabled
-                  ? "Enabled: the ticker restarts a dead OS inside the window."
-                  : "Disabled: nothing is dispatched, whatever the schedule says."}
+                The ticker restarts a dead OS inside the window; a disabled
+                source dispatches nothing, whatever the schedule says.
               </p>
             </form>
           </section>
-
-          {enabled ? null : (
-            <p
-              className="rounded-lg border px-3 py-2 text-sm"
-              data-testid="email-github-disabled"
-            >
-              This source is disabled. Nothing clicks from GitHub, and the OS
-              rows below show what was last recorded rather than a live run.
-            </p>
-          )}
 
           <section
             aria-label="GitHub runs by operating system"

@@ -22,6 +22,7 @@ const panelSource = readFileSync(
 );
 const pageSource = readFileSync(join(here, "../../app/email/page.tsx"), "utf8");
 const stateSource = readFileSync(join(here, "console-state.ts"), "utf8");
+const clicksSource = readFileSync(join(here, "clicks.ts"), "utf8");
 
 test("a pooled click names its exit address, country and ASN", () => {
   assert.equal(
@@ -87,10 +88,16 @@ test("a click that failed before a browser opened names why", () => {
 
 test("the clicks table shows the exit and reads the shared helper", () => {
   assert.match(panelSource, /describeClickExit/, "the table calls the one rule");
+  // Ticket 15 chooses the columns per scope; the Exit column is declared once,
+  // and a scope that records no exit (Grafana, a one-off click) drops it.
+  assert.match(
+    clicksSource,
+    /\{ id: "exit", label: "Exit" \}/,
+    "the table has an Exit column for the scopes that can fill it",
+  );
   assert.match(
     panelSource,
-    /<th className="py-2 pr-3 font-medium">Exit<\/th>/,
-    "the table has an Exit column",
+    /case "exit":[\s\S]{0,40}return describeClickExit\(click\);/,
   );
   // Ticket 12 moved the row mapping into the one derivation, so the page
   // hands the rows over once and renders `state.clicks.rows`.
@@ -99,6 +106,6 @@ test("the clicks table shows the exit and reads the shared helper", () => {
     /exitIp: row\.exitIp,/,
     "the derivation forwards the stored exit rather than dropping it",
   );
-  assert.match(pageSource, /rows: clicks,/);
+  assert.match(pageSource, /rows: clicks\.slice\(0, PAGE_CLICK_LIMIT\),/);
   assert.match(pageSource, /clicks=\{state\.clicks\.rows\}/);
 });

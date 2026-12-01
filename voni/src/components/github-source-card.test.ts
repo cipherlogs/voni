@@ -106,14 +106,49 @@ test("honest states: a never-run pass and a disabled source are words, not zeroe
   );
   assert.match(
     card,
-    /This source is disabled\. Nothing clicks from GitHub/,
-    "the disabled body explains the state in a sentence",
-  );
-  assert.match(
-    card,
     /This source has no configuration row yet/,
     "a missing config row is said in words too",
   );
+});
+
+test("the enabled state is stated once: one header indicator, no second badge or body", () => {
+  // Ticket 13. The header used to carry two identical outline badges — the
+  // status badge and a health badge that repeated "Disabled" — plus a body
+  // paragraph saying it again. One source, one enabled indicator.
+  assert.equal(
+    (card.match(/label: "Disabled"/g) ?? []).length,
+    1,
+    "the word Disabled labels exactly one indicator, in the header status",
+  );
+  assert.match(
+    card,
+    /status: !configured[\s\S]*?\{ label: "Disabled", variant: "outline" \}/,
+    "the header status is the one enabled indicator",
+  );
+  assert.doesNotMatch(
+    card,
+    /data-testid="email-github-disabled"/,
+    "no body paragraph restates the disabled state",
+  );
+  assert.doesNotMatch(
+    card,
+    /This source is disabled\. Nothing clicks from GitHub/,
+    "the disabled sentence is gone",
+  );
+  assert.doesNotMatch(
+    functionBody(card, "worstHealth"),
+    /"Disabled"|!enabled/,
+    "health describes the runs, not the switch",
+  );
+  assert.match(
+    card,
+    /!enabled\s*\n?\s*\?\s*\{ label: "Not scheduled", variant: "outline" \}/,
+    "a disabled source's runs are not scheduled, said once as health",
+  );
+  // The toggle keeps a sentence that is true in both states instead of
+  // prefixing it with "Enabled:"/"Disabled:".
+  assert.doesNotMatch(card, /"Enabled: the ticker/);
+  assert.doesNotMatch(card, /"Disabled: nothing is dispatched/);
 });
 
 test("controls arrive as props and no server action is imported", () => {
@@ -136,13 +171,17 @@ test("controls arrive as props and no server action is imported", () => {
   assert.doesNotMatch(card, /["']use server["']/);
 });
 
-test("volume is the one formula from the schedule domain", () => {
-  assert.match(
+test("volume is the one derived figure, not a local sum", () => {
+  // Ticket 14. The card used to import and call `clicksPerDay` for a draft
+  // preview; that was a second clicks-per-day figure which could disagree with
+  // the header and the aggregate. The header now renders the derived value and
+  // the card computes no rate at all.
+  assert.doesNotMatch(
     card,
     /import\s*\{[^}]*clicksPerDay[^}]*\}\s*from "@\/lib\/email\/sources"/,
-    "the card imports the shared clicksPerDay",
+    "no local volume import",
   );
-  assert.match(card, /clicksPerDay\(/, "the card calls it");
+  assert.doesNotMatch(card, /clicksPerDay\(/, "no local volume call");
   assert.doesNotMatch(
     card,
     /86_400|86400/,
@@ -150,24 +189,26 @@ test("volume is the one formula from the schedule domain", () => {
   );
   assert.doesNotMatch(card, /function clicksPerDay/);
   assert.doesNotMatch(card, /@\/lib\/email\/volume/);
+  assert.match(
+    card,
+    /formatCount\(sourceClicksPerDay\)/,
+    "the header renders the figure the page derived",
+  );
 });
 
-test("worst-OS status follows disabled, outside, never, stale, live", () => {
+test("worst-OS status follows outside, never, stale, live", () => {
   const worst = functionBody(card, "worstHealth");
 
-  const disabledAt = worst.indexOf("!enabled");
   const outsideAt = worst.indexOf("outsideWindow");
   const neverAt = worst.indexOf('includes("never")');
   const staleAt = worst.indexOf('includes("stale")');
   const liveAt = worst.indexOf('"Live"');
 
-  assert.ok(disabledAt >= 0, "disabled is handled");
-  assert.ok(outsideAt > disabledAt, "outside hours is checked after disabled");
+  assert.ok(outsideAt >= 0, "outside hours is handled");
   assert.ok(neverAt > outsideAt, "never-run is checked after outside hours");
   assert.ok(staleAt > neverAt, "stale is checked after never-run");
   assert.ok(liveAt > staleAt, "live is the fallback");
 
-  assert.match(worst, /label: "Disabled"/);
   assert.match(worst, /label: "Outside active hours"/);
   assert.match(worst, /label: "Never run"/);
   assert.match(worst, /label: "Stale"/);
@@ -238,21 +279,17 @@ test("each write control owns its pending state and its own changed text", () =>
   assert.match(card, /<form\s+action=\{setEnabledAction\}/);
 });
 
-test("the preview is computed from the draft, before anything is saved", () => {
+test("the preview describes the draft without quoting a second daily rate", () => {
   assert.match(
     card,
-    /clicksPerDay\(\s*draftInterval,\s*draftWindow,\s*draftSegment,\s*draftRestart,\s*targetCount,\s*RUNNER_OSES\.length,?\s*\)/,
-    "the preview reads the form values, not the saved row",
+    /data-testid="email-github-preview"/,
+    "the preview still says what the form would save",
   );
-  assert.match(
-    card,
-    /data-testid="email-github-preview"[\s\S]*?formatCount\(previewPerDay\)/,
-    "the number rendered is the draft's",
-  );
-  assert.match(
-    card,
-    /data-testid="email-github-preview"[\s\S]*?clicks\/day with this pace/,
-  );
+  // It describes passes, interval, window and target count — never a rate of
+  // its own: the one clicks-per-day figure is the header's, from ConsoleState.
+  assert.doesNotMatch(card, /clicks\/day with this pace/);
+  assert.doesNotMatch(card, /previewPerDay|formatCount\(previewPerDay\)/);
+  assert.match(card, /previewPerSegment/);
   // The header stays the derived figure, not the draft's.
   assert.match(
     card,
