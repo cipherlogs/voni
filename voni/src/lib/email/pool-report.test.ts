@@ -8,6 +8,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { buildPoolReport } from "../../../scripts/browser-pool-gate.mjs";
 import {
   POOL_REPORT_PRODUCER,
   latestPoolReportQuery,
@@ -48,6 +49,7 @@ const EXITS = [
 const REPORT: TuxlerPoolReport = {
   enabled: true,
   minReady: 3,
+  liveExitLimit: 5,
   gate: {
     ok: true,
     reason: null,
@@ -121,6 +123,111 @@ test("the first write's final half is null and still valid", () => {
   assert.equal(parsed.value.final, null);
 });
 
+test("the report states both the required count and the pool's live-exit limit", () => {
+  const parsed = parsePoolReport({
+    ...REPORT,
+    minReady: 3,
+    liveExitLimit: 5,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) throw new Error("unreachable");
+  assert.equal(
+    parsed.value.minReady,
+    3,
+    "the gate's required count is kept as its own fact",
+  );
+  assert.equal(
+    parsed.value.liveExitLimit,
+    5,
+    "the pool's ceiling is not the required count",
+  );
+});
+
+test("the gate's own writer and this parser agree on both names and types", () => {
+  // The fixture above is this module's *reading* of the artifact. This calls the
+  // function the runner actually calls, so a renamed key or a count written as a
+  // string fails here instead of at intake on a live segment.
+  const written = buildPoolReport({
+    gate: {
+      ok: true,
+      reason: null,
+      detail: null,
+      attempts: 1,
+      waitedMs: 3_000,
+      checkedAt: CHECKED_AT,
+      required: 3,
+      liveExitLimit: 5,
+      ready: 3,
+      exits: EXITS,
+      refills: 0,
+      reconnects: 0,
+      lastError: null,
+      clientLog: null,
+    },
+  });
+
+  const parsed = parsePoolReport(written);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) throw new Error("unreachable");
+  assert.equal(parsed.value.minReady, 3);
+  assert.equal(parsed.value.liveExitLimit, 5);
+
+  // And a client that declared no ceiling is written as null, not dropped.
+  const noCeiling = buildPoolReport({
+    gate: {
+      ok: false,
+      reason: "control-unreachable",
+      detail: "no health report was read",
+      attempts: 1,
+      waitedMs: 0,
+      checkedAt: CHECKED_AT,
+      required: 3,
+      liveExitLimit: undefined,
+      ready: 0,
+      exits: [],
+      refills: 0,
+      reconnects: 0,
+      lastError: null,
+    },
+  });
+  const parsedNoCeiling = parsePoolReport(noCeiling);
+  assert.equal(parsedNoCeiling.ok, true);
+  if (!parsedNoCeiling.ok) throw new Error("unreachable");
+  assert.equal(parsedNoCeiling.value.liveExitLimit, null);
+});
+
+test("a report whose pool stated no ceiling carries null, not a third number", () => {
+  const parsed = parsePoolReport({
+    ...REPORT,
+    minReady: 3,
+    liveExitLimit: null,
+  });
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) throw new Error("unreachable");
+  assert.equal(parsed.value.minReady, 3);
+  assert.equal(
+    parsed.value.liveExitLimit,
+    null,
+    "an unstated ceiling must not be read as the required count",
+  );
+});
+
+test("an artifact from before the limit existed reads as unstated", () => {
+  const older: Record<string, unknown> = { ...REPORT };
+  delete older.liveExitLimit;
+  const parsed = parsePoolReport(older);
+
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) throw new Error("unreachable");
+  assert.equal(
+    parsed.value.liveExitLimit,
+    null,
+    "the stored report says nothing about its size rather than guessing",
+  );
+});
+
 test("unknown keys are dropped, so the stored report has one shape", () => {
   const parsed = parsePoolReport({
     ...REPORT,
@@ -141,6 +248,10 @@ test("malformed shapes are refused with a reason, never thrown", () => {
     ["a report", "not_object"],
     [{ ...REPORT, enabled: false }, "not_enabled"],
     [{ ...REPORT, minReady: 0 }, "bad_min_ready"],
+    [{ ...REPORT, liveExitLimit: 0 }, "bad_live_exit_limit"],
+    [{ ...REPORT, liveExitLimit: -1 }, "bad_live_exit_limit"],
+    [{ ...REPORT, liveExitLimit: 2.5 }, "bad_live_exit_limit"],
+    [{ ...REPORT, liveExitLimit: "5" }, "bad_live_exit_limit"],
     [{ ...REPORT, gate: null }, "bad_gate"],
     [{ ...REPORT, gate: { ...REPORT.gate, checkedAt: "yesterday" } }, "bad_gate"],
     [{ ...REPORT, gate: { ...REPORT.gate, ready: -1 } }, "bad_gate"],

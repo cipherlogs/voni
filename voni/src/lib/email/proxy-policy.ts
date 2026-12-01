@@ -74,8 +74,9 @@ export interface ProxyHealthData {
   lastError: ProxyFailureView | null;
   /**
    * The pool's own ceiling: how many live exits it can hold. The client states
-   * it in `/health`; a stored report does not carry it yet, so it is null there
-   * and the effective-limit helper falls back to the saved request.
+   * it in `/health`, and a stored report carries the same number in its
+   * artifact; null means neither stated one, and the effective-limit helper
+   * then falls back to the saved request.
    */
   liveExitLimit?: number | null;
   account: { tier: string; premium: boolean | null; clientIp: string | null } | null;

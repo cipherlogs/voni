@@ -71,6 +71,7 @@ function deps(
         report: {
           enabled: true,
           minReady: 5,
+          liveExitLimit: 5,
           gate: {
             ok: true,
             reason: null,

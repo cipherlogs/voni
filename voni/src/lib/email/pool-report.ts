@@ -64,7 +64,17 @@ export type TuxlerPoolFinal = {
 /** The whole artifact, `enabled` true and `final` null or filled in. */
 export type TuxlerPoolReport = {
   enabled: boolean;
+  /** The exits the gate required: the run's target, capped by the pool's limit. */
   minReady: number;
+  /**
+   * The pool's own ceiling — how many live exits it can hold — or null when the
+   * client did not state one.
+   *
+   * This is a different fact from `minReady`: a five-exit pool whose run asked
+   * for three writes `minReady: 3, liveExitLimit: 5`. Reading the required count
+   * as the pool's size is what made a fillable pool look permanently short.
+   */
+  liveExitLimit: number | null;
   gate: TuxlerPoolGate;
   final: TuxlerPoolFinal | null;
 };
@@ -111,6 +121,11 @@ function isCount(raw: unknown): raw is number {
 
 function isNullableCount(raw: unknown): raw is number | null {
   return raw === null || isCount(raw);
+}
+
+/** A pool size is a positive whole number of exits; zero is not a pool. */
+function isPoolSize(raw: unknown): raw is number {
+  return isCount(raw) && raw >= 1;
 }
 
 /**
@@ -277,6 +292,20 @@ function parseFinal(raw: unknown): TuxlerPoolFinal | null | undefined {
 }
 
 /**
+ * The pool's ceiling: a positive whole number, or null when it stated none.
+ *
+ * Absent is accepted as "not stated" for the same reason `parseFinal` accepts a
+ * missing `final`: an artifact written before the field existed must still be
+ * storable, and null is exactly the console's "unknown". A present value that
+ * is not a pool size is a different producer or a corrupted row, so it is
+ * refused rather than silently flattened.
+ */
+function parseLiveExitLimit(raw: unknown): number | null | undefined {
+  if (raw === undefined || raw === null) return null;
+  return isPoolSize(raw) ? raw : undefined;
+}
+
+/**
  * Parse one report exactly as `browser-pool-gate.mjs` writes it. Unknown keys
  * are dropped rather than refused: the script may grow a field before this
  * module knows about it, and the stored report must stay the shape the console
@@ -292,6 +321,11 @@ export function parsePoolReport(raw: unknown): PoolReportParse {
     return { ok: false, reason: "bad_min_ready" };
   }
 
+  const liveExitLimit = parseLiveExitLimit(body["liveExitLimit"]);
+  if (liveExitLimit === undefined) {
+    return { ok: false, reason: "bad_live_exit_limit" };
+  }
+
   const gate = parseGate(body["gate"]);
   if (gate === undefined) return { ok: false, reason: "bad_gate" };
 
@@ -300,7 +334,13 @@ export function parsePoolReport(raw: unknown): PoolReportParse {
 
   return {
     ok: true,
-    value: { enabled: true, minReady: body["minReady"], gate, final },
+    value: {
+      enabled: true,
+      minReady: body["minReady"],
+      liveExitLimit,
+      gate,
+      final,
+    },
   };
 }
 

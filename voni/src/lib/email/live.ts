@@ -65,7 +65,8 @@ export type LiveSnapshot = {
     receivedAt: string;
     ok: boolean;
     ready: number;
-    liveExitLimit: number;
+    /** The pool's own ceiling; null when the report stated none. */
+    liveExitLimit: number | null;
   }[];
   lastDispatchAt: string | null;
   enabled: boolean;
@@ -210,7 +211,11 @@ export function buildLiveSnapshot(input: LiveSnapshotInput): LiveSnapshot {
         receivedAt: isoAt(row.receivedAt) ?? now,
         ok: final !== null || gate.ok,
         ready: final?.ready ?? gate.ready,
-        liveExitLimit: row.report.minReady,
+        // The artifact's own ceiling, never the gate's required count: a pool
+        // that can hold five answers five even when the run asked for three,
+        // and one that stated nothing answers null rather than a guess.
+        // (`??` covers a row stored before the artifact carried the field.)
+        liveExitLimit: row.report.liveExitLimit ?? null,
       };
     })
     .sort((a, b) => osRank(a.os) - osRank(b.os) || a.os.localeCompare(b.os));
