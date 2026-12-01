@@ -239,11 +239,12 @@ test("an exhausted root parks as quota: one live exit leaves no parent for a chi
       assert.equal(filled.buckets[0].used, 3, "the root keeps the account's own usage");
       assert.ok(filled.total <= 1 && filled.ready <= 1, "depth is a budget, not concurrency");
 
-      // The release retires the one exit and spends the root's next change. It is
-      // refused, and with no spare ready exit there is no parent to open a child
-      // through: the pool must say "quota spent", not invent a bucket.
+      // The exit dies on its second strike, so the session must re-change. The
+      // root's last change is refused, and with no ready exit there is no parent
+      // to open a child through: the pool must say "quota spent", not invent a bucket.
       const lease = await pool.acquire();
-      await pool.release(lease.exitId, "good");
+      await pool.release(lease.exitId, "failed");
+      await pool.release(lease.exitId, "failed");
       const parked = await waitFor(pool, (seen) => seen.parked);
       assert.equal(parked.parkedFor, "quota");
       assert.equal(parked.buckets.length, 1, "no child bucket was opened through a dead port");
@@ -305,10 +306,11 @@ test("a silent session is reconnected, and health says reconnect rather than no 
       await waitFor(pool, (seen) => seen.ready === 1);
       assert.equal(relay.stats().changeRequests, 1, "one live exit from the first change");
 
-      // Force the second change: releasing good retires the exit and refills, and
-      // that change is the one the relay answers with silence.
+      // Force the second change: the exit dies on its second strike, so the session
+      // must re-change, and that change is the one the relay answers with silence.
       const lease = await pool.acquire();
-      await pool.release(lease.exitId, "good");
+      await pool.release(lease.exitId, "failed");
+      await pool.release(lease.exitId, "failed");
       const healed = await waitFor(pool, (seen) => seen.ready === 1 && seen.reconnects === 1);
       const stats = relay.stats();
       assert.equal(stats.controlConnections, 2, "the silent session was closed and replaced");
@@ -375,18 +377,20 @@ test("a session sends at most five changes in a row, then waits out the cooldown
       await waitFor(pool, (seen) => seen.ready === 1);
       assert.equal(relay.stats().changeRequests, 1, "the fill spends the first change");
 
-      // Each good release retires the exit and spends one change on its
-      // replacement, so four releases reach the burst's fifth change.
+      // Each death (a second failed strike) retires the exit and spends one change
+      // on its replacement, so four deaths reach the burst's fifth change.
       for (let index = 0; index < 4; index += 1) {
         const lease = await pool.acquire();
-        await pool.release(lease.exitId, "good");
+        await pool.release(lease.exitId, "failed");
+        await pool.release(lease.exitId, "failed");
         await waitFor(pool, (seen) => seen.ready === 1);
       }
       assert.equal(relay.stats().changeRequests, POOL_PACE_BURST, "five changes in a row");
 
       const lease = await pool.acquire();
       const startedWaiting = Date.now();
-      await pool.release(lease.exitId, "good");
+      await pool.release(lease.exitId, "failed");
+      await pool.release(lease.exitId, "failed");
       await pause(150);
       assert.equal(
         relay.stats().changeRequests,

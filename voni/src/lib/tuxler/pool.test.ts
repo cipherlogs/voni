@@ -1,13 +1,13 @@
 /**
- * The pool: one live exit, rotated on release, with a lease contract the runner
- * can spend a Click on.
+ * The pool: one live exit, returned on a good release, with a lease contract the
+ * runner can spend a Click on.
  *
  * Tuxler kills the previous exit the moment its session asks for another change,
- * so a pool of ready exits would serve dead ports. Every test runs the real
- * session, the real change command, the real validator and a real SOCKS listener
- * against the fake relay. The change counter is the fake relay's own, so "a lease
- * spends no change and a good release spends exactly one" is measured on the wire,
- * not inferred.
+ * so a session owns exactly one exit and a second change never buys a second
+ * port. Every test runs the real session, the real change command, the real
+ * validator and a real SOCKS listener against the fake relay. The change counter
+ * is the fake relay's own, so "a lease spends no change, a good release spends
+ * none, and only a re-change costs one" is measured on the wire, not inferred.
  */
 import assert from "node:assert/strict";
 import net from "node:net";
@@ -199,7 +199,7 @@ test("a failing ASN lookup parks the pool instead of spending change after chang
   });
 });
 
-test("a good release retires the exit, and exactly one change replaces it", async () => {
+test("a good release returns the exit to ready and spends no change", async () => {
   await withRelay({ changes: distinctChanges() }, async (relay) => {
     const session = await connect(relay);
     // The console's three-to-eight settings still validate; the pool caps them.
@@ -215,14 +215,20 @@ test("a good release retires the exit, and exactly one change replaces it", asyn
 
       await pool.release(first.exitId, "good");
       const after = await waitFor(pool, (seen) => seen.ready === 1);
-      assert.equal(relay.stats().changeRequests, 2, "the release spent exactly one change");
+      assert.equal(relay.stats().changeRequests, 1, "a good release spends no change at all");
       assert.equal(after.total, 1, "and still holds one exit");
-      assert.notEqual(after.exits[0].exitId, first.exitId, "the replacement is a different exit");
+      assert.equal(after.exits[0].exitId, first.exitId, "the Click's own exit comes back");
       assert.equal(
         await unreachable(first.localPort),
-        true,
-        "the retired exit's listener is closed, not left for a dead port",
+        false,
+        "its listener stays open, because nothing re-changed the session",
       );
+
+      // The same exit serves the next Click, still at no cost.
+      const second = await pool.acquire();
+      assert.equal(second.exitId, first.exitId);
+      assert.equal(relay.stats().changeRequests, 1, "a warm exit stays free");
+      await pool.release(second.exitId, "good");
     } finally {
       await pool.close();
       session.stop();
@@ -230,7 +236,7 @@ test("a good release retires the exit, and exactly one change replaces it", asyn
   });
 });
 
-test("two overlapping acquires are serialized, and the second gets a different exit", async () => {
+test("two overlapping acquires are serialized, and the free release serves the second", async () => {
   await withRelay({ changes: distinctChanges() }, async (relay) => {
     const session = await connect(relay);
     const pool = makePool(relay, session, { target: 3, acquireWaitMs: 3_000 });
@@ -250,14 +256,59 @@ test("two overlapping acquires are serialized, and the second gets a different e
 
       await pool.release(first.exitId, "good");
       const second = await secondPromise;
-      assert.notEqual(second.exitId, first.exitId, "the second Click never gets the first's port");
-      assert.equal(await unreachable(first.localPort), true);
-      assert.equal(relay.stats().changeRequests, 2, "one change replaced the retired exit");
+      assert.equal(second.exitId, first.exitId, "the released exit serves the waiting Click");
+      assert.equal(await unreachable(first.localPort), false, "the port it was given is alive");
+      assert.equal(relay.stats().changeRequests, 1, "serving the wait spent no change");
     } finally {
       await pool.close();
       session.stop();
     }
   });
+});
+
+test("a warm pool spends fewer changes than a cold one over the same clicks", async () => {
+  // The same three clicks, twice: once against one pool that keeps serving (warm),
+  // once against a fresh pool per click (cold). Every number is the relay's own.
+  const clicks = 3;
+  let warm = 0;
+  await withRelay({ changes: distinctChanges() }, async (relay) => {
+    const session = await connect(relay);
+    const pool = makePool(relay, session, { target: 3 });
+    try {
+      pool.start();
+      await waitFor(pool, (seen) => seen.ready === 1);
+      for (let click = 0; click < clicks; click += 1) {
+        const lease = await pool.acquire();
+        await pool.release(lease.exitId, "good");
+      }
+      warm = relay.stats().changeRequests;
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+
+  let cold = 0;
+  for (let click = 0; click < clicks; click += 1) {
+    await withRelay({ changes: distinctChanges() }, async (relay) => {
+      const session = await connect(relay);
+      const pool = makePool(relay, session, { target: 3 });
+      try {
+        pool.start();
+        await waitFor(pool, (seen) => seen.ready === 1);
+        const lease = await pool.acquire();
+        await pool.release(lease.exitId, "good");
+        cold += relay.stats().changeRequests;
+      } finally {
+        await pool.close();
+        session.stop();
+      }
+    });
+  }
+
+  assert.equal(warm, 1, "a warm pool acquired once and reused the exit for every click");
+  assert.equal(cold, clicks, "a cold pool pays one change per click");
+  assert.ok(warm < cold, `a warm pool spends fewer changes (${warm} < ${cold})`);
 });
 
 test("a second acquire times out as PoolUnavailableError while the first is held", async () => {
@@ -374,7 +425,7 @@ test("a pool that has not started reports not-ready rather than an empty supply"
   });
 });
 
-test("a good release clears a strike but still retires the exit it served", async () => {
+test("a good release clears a strike and keeps the exit", async () => {
   await withRelay({ changes: distinctChanges() }, async (relay) => {
     const session = await connect(relay);
     const pool = makePool(relay, session);
@@ -390,17 +441,15 @@ test("a good release clears a strike but still retires the exit it served", asyn
         "one strike is recorded",
       );
 
-      // A good release forgives the strike but retires the exit: the replacement
-      // refill's change would kill its port regardless, so it cannot be reused.
+      // A good release forgives the strike and keeps the exit: nothing in the
+      // session changed, so no change is spent and the port is still alive.
       await pool.release(lease.exitId, "good");
-      assert.equal(
-        pool.snapshot().exits.some((exit) => exit.exitId === lease.exitId),
-        false,
-        "a good release retires the struck exit",
-      );
-      const replaced = await waitFor(pool, (seen) => seen.ready === 1);
-      assert.notEqual(replaced.exits[0].exitId, lease.exitId);
-      assert.equal(relay.stats().changeRequests, 2, "the replacement cost one change");
+      const forgiven = pool.snapshot().exits.find((exit) => exit.exitId === lease.exitId);
+      assert.ok(forgiven, "a good release keeps the struck exit");
+      assert.equal(forgiven.status, "ready");
+      assert.equal(forgiven.strikes, 0, "a good release forgives the strike");
+      assert.equal(relay.stats().changeRequests, 1, "and spends no change");
+      assert.equal(await unreachable(lease.localPort), false, "its listener stays open");
     } finally {
       await pool.close();
       session.stop();
@@ -668,7 +717,7 @@ test("a log line never carries a full URL query string", async () => {
   });
 });
 
-test("one live exit leaves no parent for a child bucket, even with depth left", async () => {
+test("a warm pool never dials a child bucket to replace a released exit", async () => {
   const changes: FakeChange[] = [
     { kind: "changed", ip: "198.51.100.10" },
     { kind: "limit" },
@@ -683,25 +732,24 @@ test("one live exit leaves no parent for a child bucket, even with depth left", 
       depth: 2,
       retryDelayMs: 10,
       paceCooldownMs: 10,
-      // A child bucket is dialled through a ready parent exit. With one live exit
-      // there is never a spare one, so this must never be called.
+      // A child bucket is dialled through a ready parent exit, and it costs a
+      // change of its own. A released-good exit needs neither.
       openSession: async () => {
         opened += 1;
-        throw new Error("one live exit leaves no parent to carry a child");
+        throw new Error("a warm exit needs no child bucket behind it");
       },
     });
     try {
       pool.start();
       await waitFor(pool, (seen) => seen.ready === 1);
 
-      // The release spends the root's last change; it is refused, so the pool has
-      // no exit and no spare parent. It parks as quota instead of inventing a child.
       const lease = await pool.acquire();
       await pool.release(lease.exitId, "good");
-      const parked = await waitFor(pool, (seen) => seen.parked);
-      assert.equal(parked.parkedFor, "quota");
-      assert.equal(opened, 0, "no child bucket was dialled through a dead port");
-      assert.equal(relay.stats().changeRequests, 2);
+      const warm = await waitFor(pool, (seen) => seen.ready === 1);
+      assert.equal(warm.exits[0].exitId, lease.exitId, "the same exit serves the next Click");
+      assert.equal(opened, 0, "no child bucket was dialled");
+      assert.equal(relay.stats().changeRequests, 1, "and the pool spent nothing to serve it");
+      assert.equal(warm.parked, false, "a warm pool is never parked by a free release");
     } finally {
       await pool.close();
       session.stop();
