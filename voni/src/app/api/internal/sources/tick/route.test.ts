@@ -29,6 +29,7 @@ const SOURCE: SourceConfig = {
   windowStartHour: 7,
   segmentSeconds: 60,
   restartSeconds: 60,
+  stoppedOses: [],
   lastDispatchedAt: null,
 };
 
@@ -209,6 +210,27 @@ test("only the dead OS is dispatched, with a job-sized segment, and it is record
     summary.os.map((outcome) => [outcome.os, outcome.action]),
     [
       ["ubuntu", "skipped"],
+      ["windows", "skipped"],
+      ["macos", "dispatched"],
+    ],
+  );
+});
+
+test("a held OS is skipped even though its source is enabled", async () => {
+  const { deps, calls } = harness({ stoppedOses: ["windows"] });
+
+  const summary = await runSourceTick(deps);
+
+  // The source is still on — the hold is a different decision from `enabled`.
+  assert.equal(summary.status, "due");
+  assert.deepEqual(
+    calls.dispatched.map((call) => call.os),
+    ["ubuntu", "macos"],
+  );
+  assert.deepEqual(
+    summary.os.map((outcome) => [outcome.os, outcome.action]),
+    [
+      ["ubuntu", "dispatched"],
       ["windows", "skipped"],
       ["macos", "dispatched"],
     ],

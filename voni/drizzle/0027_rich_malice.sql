@@ -1,0 +1,1 @@
+ALTER TABLE "email_sources" ADD COLUMN "stopped_oses" text[] DEFAULT '{}' NOT NULL;
