@@ -22,6 +22,7 @@ import {
   GITHUB_SOURCE_PRODUCER,
   readSourceConfig,
   recordSourceDispatch,
+  saveSourceHolds,
   saveSourceSchedule,
   setSourceEnabled,
 } from "@/lib/email/source-config";
@@ -40,7 +41,18 @@ import { describePace, planPace } from "@/lib/email/pace";
 import {
   cancelBrowserCheckRuns,
   dispatchBrowserCheck,
+  dispatchPoolHold,
+  stopPoolRuns,
 } from "@/lib/github/dispatch";
+import {
+  startPool as runPoolStart,
+  stopPool as runPoolStop,
+  POOL_SWITCH_ENV,
+  type PoolControlStore,
+  type PoolStartResult,
+  type PoolStopResult,
+  type PoolSystemOutcome,
+} from "@/lib/email/pool-control";
 import { restartSegment } from "@/lib/github/restart";
 import { currentRotation, saveRotationSetting } from "@/lib/email/rotation";
 import { saveRotationMode } from "@/lib/email/rotation-save";
@@ -52,7 +64,7 @@ import {
   type EffectivePoolLimit,
 } from "@/lib/email/pool-limit";
 import { readProxyHealthOrReport } from "@/lib/email/proxy-health";
-import { writeProxySettings } from "@/lib/email/proxy-settings";
+import { readProxySettings, writeProxySettings } from "@/lib/email/proxy-settings";
 import {
   parseTargetSelection,
   pickTarget,
@@ -1234,6 +1246,16 @@ export async function dispatchGithubNow(
     };
   }
 
+  // An explicit dispatch of one system also clears that system's hold: the
+  // operator asked for this runner, so the stop it was holding is answered.
+  // Other systems keep theirs — this dispatch says nothing about them.
+  if (config.stoppedOses.includes(os as RunnerOs)) {
+    await saveSourceHolds(
+      GITHUB_SOURCE_PRODUCER,
+      config.stoppedOses.filter((held) => held !== os),
+    );
+  }
+
   await recordSourceDispatch(GITHUB_SOURCE_PRODUCER, now);
   revalidatePath("/email");
 
@@ -1339,6 +1361,97 @@ export async function restartGithubSegment(
     message: result.message,
     runUrl: result.runUrl,
   };
+}
+
+/**
+ * What the pool's two controls return.
+ *
+ * The work is done by `@/lib/email/pool-control` with its dependencies
+ * injected, so the per-system outcome is shaped there once and the card renders
+ * it without writing a sentence of its own. `ok` is false for a refusal and for
+ * a partial start; `warning` is the partial start's sentence.
+ */
+export type PoolControlState = {
+  ok: boolean;
+  message?: string;
+  warning?: string;
+  error?: string;
+  /** Start and Stop: one entry per system, in `RUNNER_OSES` order. */
+  systems?: PoolSystemOutcome[];
+  /** Stop: the holds actually written. */
+  held?: PoolStopResult["held"];
+  /** Start: the systems a run was queued for. */
+  dispatched?: PoolStartResult["dispatched"];
+  /** Start: the systems it could not queue, each with its own reason. */
+  failed?: PoolStartResult["failed"];
+};
+
+/**
+ * The one store both controls write through: the source row's hold.
+ *
+ * It is the same boundary the scheduler reads, so a Stop is visible to the next
+ * tick without a second opinion about what "stopped" means.
+ */
+const poolHoldStore: PoolControlStore = {
+  saveHolds: (oses) => saveSourceHolds(GITHUB_SOURCE_PRODUCER, oses),
+};
+
+/**
+ * Stop exits: cancel every runner, then hold every runner.
+ *
+ * Both halves live in the module so the hold cannot be skipped when a cancel
+ * only half-confirmed. This body is the public edge: the page grant, the one
+ * bounded call, and the revalidation that makes the card read the row the stop
+ * just wrote. No job row — ADR-0017 keeps Start and Stop inside one request.
+ */
+export async function stopPool(
+  _previous: PoolControlState,
+  _formData: FormData,
+): Promise<PoolControlState> {
+  // Neither the previous state nor the body is read: Stop is one act over the
+  // three systems every source runs on.
+  void _previous;
+  void _formData;
+  if (!(await requirePageUnlock())) return { ok: false, error: LOCKED.error };
+
+  const result = await runPoolStop({
+    stopRuns: () => stopPoolRuns(),
+    store: poolHoldStore,
+  });
+
+  // A hold written is a row change, so the header must re-read it — even when a
+  // cancel did not confirm, because the hold is what the operator now sees.
+  if (result.held.length > 0) revalidatePath("/email");
+  return result;
+}
+
+/**
+ * Start exits: clear every hold, then queue one pool-only run per system.
+ *
+ * The switch, the two credentials, the saved target and the dispatch are all
+ * read here and passed in, so the module can refuse before it changes anything
+ * and a test can prove every refusal without GitHub or the environment.
+ */
+export async function startPool(
+  _previous: PoolControlState,
+  _formData: FormData,
+): Promise<PoolControlState> {
+  void _previous;
+  void _formData;
+  if (!(await requirePageUnlock())) return { ok: false, error: LOCKED.error };
+
+  const result = await runPoolStart({
+    readSwitch: () => secret(POOL_SWITCH_ENV),
+    readSecret: (name) => secret(name),
+    readPoolTarget: async () => (await readProxySettings()).poolTarget,
+    dispatchHold: (input) => dispatchPoolHold(input),
+    store: poolHoldStore,
+    recordDispatch: (at) => recordSourceDispatch(GITHUB_SOURCE_PRODUCER, at),
+  });
+
+  // Only a queued run is a row change. A refusal leaves the page as it was.
+  if (result.dispatched.length > 0) revalidatePath("/email");
+  return result;
 }
 
 /**

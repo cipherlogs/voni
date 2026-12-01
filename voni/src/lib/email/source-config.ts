@@ -175,6 +175,26 @@ export async function saveSourceSchedule(
 }
 
 /**
+ * Replace the set of operating systems on hold.
+ *
+ * One writer for both directions of the hold: Stop passes all three systems,
+ * Start passes the empty array, and an explicit dispatch of one system passes
+ * the previous set without it. Writing the whole set means the scheduler can
+ * never read a half-applied hold — the same reason the schedule is replaced in
+ * one write.
+ */
+export async function saveSourceHolds(
+  producer: ClickProducer,
+  oses: readonly RunnerOs[],
+): Promise<void> {
+  const now = new Date();
+  await db
+    .update(emailSources)
+    .set({ stoppedOses: [...oses], updatedAt: now })
+    .where(eq(emailSources.producer, producer));
+}
+
+/**
  * Remember that this source really dispatched at `at`.
  *
  * Only a real dispatch records — a manual fallback (no token) produced no run,
