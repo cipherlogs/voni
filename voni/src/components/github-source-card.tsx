@@ -39,7 +39,6 @@ import {
   RUNNER_OSES,
   WINDOW_SECONDS,
   CLICKS_PER_SEGMENT_BUDGET,
-  clicksPerDay,
   clicksPerSegment,
   deadAfterSeconds,
   insideWindow,
@@ -57,15 +56,16 @@ import { targetHost } from "@/lib/email/target-url";
  * a run is the click rows the runner posted.
  *
  * The header facts come from the shared `SourceCard` shell and stay outside
- * the collapsed body: enabled state, the volume `clicksPerDay` computes, and
- * the worst-OS status. Opening the card adds detail, never the one number or
+ * the collapsed body: enabled state, the volume the console derived, and the
+ * worst-OS status. Opening the card adds detail, never the one number or
  * failure a collapsed card is allowed to hide.
  *
  * The controls post to actions that arrive as props, so the page stays the one
  * place that knows which server functions exist. Each write control owns its
  * pending state: saving the schedule never disables the enable button and vice
- * versa. The preview beside the selects is computed from the values about to be
- * saved, through the same `clicksPerDay` the header and ticker use.
+ * versa. The preview beside the selects describes the values about to be saved
+ * in passes and targets; it quotes no daily rate of its own, because the one
+ * clicks-per-day figure is the derived header value.
  *
  * Locked is presentation only; both actions re-check the control cookie in
  * their own bodies.
@@ -529,15 +529,6 @@ export function GithubSourceCard({
     config !== null &&
     enabled &&
     !insideWindow(now, config.windowSeconds, config.windowStartHour);
-  // The number the operator sees before saving, from the same formula.
-  const previewPerDay = clicksPerDay(
-    draftInterval,
-    draftWindow,
-    draftSegment,
-    draftRestart,
-    targetCount,
-    RUNNER_OSES.length,
-  );
   const previewPerSegment = clicksPerSegment(
     draftInterval,
     draftSegment,
@@ -795,20 +786,17 @@ export function GithubSourceCard({
               </FieldGroup>
 
               <p className="text-sm" data-testid="email-github-preview">
-                <span className="font-medium">
-                  {formatCount(previewPerDay)}
-                </span>{" "}
-                clicks/day with this pace
+                This saves <span className="font-medium">{draftPasses}</span>{" "}
+                pass{draftPasses === 1 ? "" : "es"} of{" "}
+                {formatInterval(draftInterval)} each, over{" "}
+                {formatWindow(draftWindow)} from{" "}
+                {formatStartHour(draftStartHour)}, clicking {targetCount} target
+                {targetCount === 1 ? "" : "s"} from {RUNNER_OSES.length} OSes,
+                capped at {CLICKS_PER_SEGMENT_BUDGET} clicks per runner by the
+                exit budget.{" "}
                 <span className="text-muted-foreground">
-                  {" "}
-                  — {draftPasses} pass{draftPasses === 1 ? "" : "es"} of{" "}
-                  {formatInterval(draftInterval)} each, over{" "}
-                  {formatWindow(draftWindow)} from{" "}
-                  {formatStartHour(draftStartHour)}, clicking {targetCount}{" "}
-                  target{targetCount === 1 ? "" : "s"} from{" "}
-                  {RUNNER_OSES.length} OSes, capped at{" "}
-                  {CLICKS_PER_SEGMENT_BUDGET} clicks per runner by the exit
-                  budget.
+                  The header&apos;s clicks/day is the saved schedule — the one
+                  figure the console derives — not this draft.
                 </span>
               </p>
 

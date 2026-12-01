@@ -171,13 +171,17 @@ test("controls arrive as props and no server action is imported", () => {
   assert.doesNotMatch(card, /["']use server["']/);
 });
 
-test("volume is the one formula from the schedule domain", () => {
-  assert.match(
+test("volume is the one derived figure, not a local sum", () => {
+  // Ticket 14. The card used to import and call `clicksPerDay` for a draft
+  // preview; that was a second clicks-per-day figure which could disagree with
+  // the header and the aggregate. The header now renders the derived value and
+  // the card computes no rate at all.
+  assert.doesNotMatch(
     card,
     /import\s*\{[^}]*clicksPerDay[^}]*\}\s*from "@\/lib\/email\/sources"/,
-    "the card imports the shared clicksPerDay",
+    "no local volume import",
   );
-  assert.match(card, /clicksPerDay\(/, "the card calls it");
+  assert.doesNotMatch(card, /clicksPerDay\(/, "no local volume call");
   assert.doesNotMatch(
     card,
     /86_400|86400/,
@@ -185,6 +189,11 @@ test("volume is the one formula from the schedule domain", () => {
   );
   assert.doesNotMatch(card, /function clicksPerDay/);
   assert.doesNotMatch(card, /@\/lib\/email\/volume/);
+  assert.match(
+    card,
+    /formatCount\(sourceClicksPerDay\)/,
+    "the header renders the figure the page derived",
+  );
 });
 
 test("worst-OS status follows outside, never, stale, live", () => {
@@ -270,21 +279,17 @@ test("each write control owns its pending state and its own changed text", () =>
   assert.match(card, /<form\s+action=\{setEnabledAction\}/);
 });
 
-test("the preview is computed from the draft, before anything is saved", () => {
+test("the preview describes the draft without quoting a second daily rate", () => {
   assert.match(
     card,
-    /clicksPerDay\(\s*draftInterval,\s*draftWindow,\s*draftSegment,\s*draftRestart,\s*targetCount,\s*RUNNER_OSES\.length,?\s*\)/,
-    "the preview reads the form values, not the saved row",
+    /data-testid="email-github-preview"/,
+    "the preview still says what the form would save",
   );
-  assert.match(
-    card,
-    /data-testid="email-github-preview"[\s\S]*?formatCount\(previewPerDay\)/,
-    "the number rendered is the draft's",
-  );
-  assert.match(
-    card,
-    /data-testid="email-github-preview"[\s\S]*?clicks\/day with this pace/,
-  );
+  // It describes passes, interval, window and target count — never a rate of
+  // its own: the one clicks-per-day figure is the header's, from ConsoleState.
+  assert.doesNotMatch(card, /clicks\/day with this pace/);
+  assert.doesNotMatch(card, /previewPerDay|formatCount\(previewPerDay\)/);
+  assert.match(card, /previewPerSegment/);
   // The header stays the derived figure, not the draft's.
   assert.match(
     card,

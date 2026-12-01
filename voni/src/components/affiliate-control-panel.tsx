@@ -216,126 +216,102 @@ const FREQUENCY_ITEMS: Record<string, string> = Object.fromEntries(
   FREQUENCY_MINUTES.map((minutes) => [String(minutes), `Every ${minutes} min`]),
 );
 
-const CHART_WIDTH = 240;
-/** One row per interval: label, bar, value. Only `text-xs` fits seven rows. */
-const CHART_ROW_HEIGHT = 20;
-const CHART_TOP = 18;
-const CHART_HEIGHT = CHART_TOP + CHART_ROW_HEIGHT * FREQUENCY_MINUTES.length;
-const CHART_LABEL_X = 0;
-const CHART_BAR_X = 34;
-const CHART_BAR_MAX_WIDTH = 148;
-const CHART_VALUE_X = CHART_WIDTH;
-const CHART_BAR_HEIGHT = 9;
+/** One interval's rate, as both the chart and the preview read it. */
+type VolumeBar = { minutes: number; clicks: number };
 
 /**
  * Clicks/day for every interval the panel offers, at the probe and
  * clicks-per-run values currently in the form.
  *
- * Hand-drawn SVG, no chart dependency: one row per interval — label, bar,
- * value — so seven options and five-digit numbers both fit a 320 px screen
- * without shrinking type below the design scale. The selected row is in the
- * foreground colour, the rest recede, and every value is written out so the
- * bar length is never the only way to read a number. Colours come from the
- * theme tokens, so it follows the palette in both schemes.
+ * Built once, because the chart below and the preview above it must describe
+ * the same arithmetic; the console's own clicks-per-day figure is the derived
+ * one in the card header, never this draft.
  */
-function VolumeChart({
-  probes,
-  clicks,
-  frequency,
-}: {
-  probes: number;
-  clicks: number;
-  frequency: number;
-}) {
-  const bars = FREQUENCY_MINUTES.map((minutes) => ({
+function volumeBars(probes: number, clicks: number): VolumeBar[] {
+  return FREQUENCY_MINUTES.map((minutes) => ({
     minutes,
     clicks: clicksPerDay(minutes * MINUTE_MS, probes, clicks),
   }));
+}
+
+/**
+ * The interval table as a bar chart, laid out by the card rather than by a
+ * fixed canvas: each row is a label, a bar that fills the space it is given and
+ * the value written out, so seven rows of five-digit numbers fit a 320 px phone
+ * and the same rows fill a desktop card. The selected row is in the foreground
+ * colour, the rest recede, and the bar length is never the only way to read a
+ * number. Colours come from the theme tokens, so it follows the palette in both
+ * schemes.
+ */
+function VolumeChart({
+  bars,
+  frequency,
+}: {
+  bars: VolumeBar[];
+  frequency: number;
+}) {
   const peak = Math.max(1, ...bars.map((bar) => bar.clicks));
 
   return (
-    <figure className="grid max-w-sm gap-1">
-      <svg
-        viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-        className="h-auto w-full"
-        role="img"
+    <figure className="grid w-full gap-2">
+      <div className="text-muted-foreground grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 font-mono text-2xs">
+        <span aria-hidden>interval</span>
+        <span aria-hidden />
+        <span className="text-right" aria-hidden>
+          clicks/day
+        </span>
+      </div>
+      <ul
+        className="grid gap-1"
+        data-testid="email-control-volume-chart"
         aria-label={`Clicks per day by interval: ${bars
           .map((bar) => `every ${bar.minutes} min ${bar.clicks}`)
           .join(", ")}`}
-        data-testid="email-control-volume-chart"
       >
-        <text
-          x={CHART_VALUE_X}
-          y={9}
-          textAnchor="end"
-          className="fill-muted-foreground font-mono text-2xs"
-        >
-          clicks/day
-        </text>
-        <line
-          x1={CHART_BAR_X}
-          x2={CHART_BAR_X}
-          y1={CHART_TOP - 4}
-          y2={CHART_HEIGHT - 4}
-          stroke="var(--border)"
-          strokeWidth={1}
-        />
-        {bars.map((bar, index) => {
-          const width = Math.max(
-            2,
-            Math.round((bar.clicks / peak) * CHART_BAR_MAX_WIDTH),
-          );
-          const top = CHART_TOP + index * CHART_ROW_HEIGHT;
-          const middle = top + CHART_ROW_HEIGHT / 2;
+        {bars.map((bar) => {
           const selected = bar.minutes === frequency;
+          const width = Math.max(2, Math.round((bar.clicks / peak) * 100));
           return (
-            <g key={bar.minutes}>
-              <text
-                x={CHART_LABEL_X}
-                y={middle}
-                dominantBaseline="middle"
+            <li
+              key={bar.minutes}
+              className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3"
+              aria-current={selected ? "true" : undefined}
+            >
+              <span
                 className={
                   selected
-                    ? "fill-foreground font-mono text-2xs font-medium"
-                    : "fill-muted-foreground font-mono text-2xs"
+                    ? "text-foreground font-mono text-2xs font-medium"
+                    : "text-muted-foreground font-mono text-2xs"
                 }
               >
                 {bar.minutes}m
-              </text>
-              <rect
-                x={CHART_BAR_X}
-                y={middle - CHART_BAR_HEIGHT / 2}
-                width={width}
-                height={CHART_BAR_HEIGHT}
-                rx={2}
-                fill={selected ? "var(--primary)" : "var(--muted-foreground)"}
-                fillOpacity={selected ? 1 : 0.3}
-              />
-              <text
-                x={CHART_VALUE_X}
-                y={middle}
-                textAnchor="end"
-                dominantBaseline="middle"
+              </span>
+              <span
+                className="bg-border h-2 overflow-hidden rounded-sm"
+                aria-hidden
+              >
+                <span
+                  className={
+                    selected
+                      ? "bg-primary block h-full rounded-sm"
+                      : "bg-muted-foreground/30 block h-full rounded-sm"
+                  }
+                  style={{ width: `${width}%` }}
+                />
+              </span>
+              <span
                 className={
                   selected
-                    ? "fill-foreground font-mono text-2xs font-medium"
-                    : "fill-muted-foreground font-mono text-2xs"
+                    ? "text-right font-mono text-2xs font-medium"
+                    : "text-muted-foreground text-right font-mono text-2xs"
                 }
               >
                 {formatCount(bar.clicks)}
-              </text>
-            </g>
+              </span>
+            </li>
           );
         })}
-        <line
-          x1={CHART_BAR_X}
-          x2={CHART_BAR_X}
-          y1={CHART_TOP - 4}
-          y2={CHART_HEIGHT - 4}
-          stroke="var(--border)"
-          strokeWidth={1}
-        />
-      </svg>
+      </ul>
       <figcaption className="text-muted-foreground text-xs">
         Clicks/day by interval at this probe and click count; the selected
         interval is highlighted.
@@ -347,7 +323,8 @@ function VolumeChart({
 /**
  * The live estimate and the two lines that say when it stops being a test.
  * Pure arithmetic from the same module the action validates with, so the
- * preview cannot promise a number the save would refuse to create.
+ * preview cannot promise a number the save would refuse to create — and it
+ * reads the selected bar rather than summing the same arithmetic a second time.
  */
 function VolumePreview({
   probes,
@@ -358,7 +335,8 @@ function VolumePreview({
   clicks: number;
   frequency: number;
 }) {
-  const perDay = clicksPerDay(frequency * MINUTE_MS, probes, clicks);
+  const bars = volumeBars(probes, clicks);
+  const perDay = bars.find((bar) => bar.minutes === frequency)?.clicks ?? 0;
   const perMonth = executionsPerMonth(frequency * MINUTE_MS, probes);
   const probeWord = probes === 1 ? "probe" : "probes";
   const clickWord = clicks === 1 ? "click" : "clicks";
@@ -373,7 +351,7 @@ function VolumePreview({
         <span className="font-medium">{formatCount(perDay)}</span> clicks/day
       </p>
 
-      <VolumeChart probes={probes} clicks={clicks} frequency={frequency} />
+      <VolumeChart bars={bars} frequency={frequency} />
 
       {perDay > HIGH_VOLUME_CLICKS_PER_DAY ? (
         <p
@@ -454,14 +432,10 @@ function StatusSection({
               {frequencyLabel(check.frequencyMs)}
             </StatusField>
             <StatusField label="probes">{check.probeIds.length}</StatusField>
-            <StatusField label="clicks/day">
-              {formatCount(
-                clicksPerDay(
-                  check.frequencyMs,
-                  check.probeIds.length,
-                  check.clicksPerRun,
-                ),
-              )}
+            {/* The check's rate is the header's derived clicks/day, not a
+                fourth sum computed here from the saved fields. */}
+            <StatusField label="clicks per run">
+              {check.clicksPerRun}
             </StatusField>
             <StatusField label="check id">{check.id}</StatusField>
             <StatusField label="last modified">

@@ -127,18 +127,8 @@ export function PaceCard({
               </span>
             </p>
             <p className="text-muted-foreground text-xs">
-              {describePace(
-                planPace(
-                  {
-                    intervalSeconds: settings?.intervalSeconds ?? 15,
-                    windowSeconds: settings?.windowSeconds ?? 86_400,
-                    targetCount,
-                    osCount,
-                  },
-                  currentPerDay || minPerDay,
-                ),
-                settings?.intervalSeconds ?? 15,
-              )}
+              The saved schedule&apos;s rate — the same derived figure the
+              console totals.
             </p>
           </div>
 

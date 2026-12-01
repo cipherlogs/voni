@@ -181,6 +181,28 @@ test("the Grafana card shows its enabled state once", () => {
   assert.doesNotMatch(panel, /"Starts the check again with its saved interval/);
 });
 
+test("the volume chart fills its card from one set of bars", () => {
+  // Ticket 14. The chart was a fixed 240x20 SVG (7 rows) inside `max-w-sm`, so
+  // it occupied 384 px of a 1120 px card. It is now a full-width layout, and the
+  // preview reads the same bars instead of summing a second time.
+  assert.doesNotMatch(panel, /max-w-sm/, "the chart is not capped at 384 px");
+  assert.doesNotMatch(panel, /CHART_WIDTH|CHART_HEIGHT|CHART_ROW_HEIGHT/);
+  assert.doesNotMatch(panel, /viewBox=/, "no fixed SVG geometry to sit in a corner");
+  assert.equal(
+    (panel.match(/clicksPerDay\(/g) ?? []).length,
+    1,
+    "one computation: the bars every consumer reads",
+  );
+  assert.match(panel, /function volumeBars\(/, "the bars are built once");
+  assert.match(panel, /const bars = volumeBars\(/, "the panel builds them");
+  assert.match(
+    panel,
+    /const perDay =\s*bars\.find/,
+    "the preview reads the selected bar instead of summing again",
+  );
+  assert.match(panel, /className="grid w-full gap-2"/, "the chart uses its width");
+});
+
 test("save, toggle and one-off results are toasts only", () => {
   assert.match(
     panel,
