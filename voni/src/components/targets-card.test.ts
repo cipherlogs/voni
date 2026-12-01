@@ -93,20 +93,33 @@ test("each write control is a LoadingButton with its own pending flag", () => {
  * cannot be read, and that pausing everything is one labelled act rather than
  * an unlabelled spinner.
  */
-test("the header states the total across enabled continuous sources", () => {
+test("the header states the one derived total across enabled sources", () => {
   assert.match(card, /data-testid="email-targets-volume"/);
-  assert.match(card, /volume\.totalClicksPerDay/);
+  assert.match(card, /volume\.clicksPerDay/, "the total is the derived figure");
   assert.match(card, /clicks\/day/);
-  // A short per-source breakdown follows the total, from the same prop.
-  assert.match(card, /volume\.sources\.map/);
+  assert.match(card, /volume: ConsoleVolume/, "the card takes the derived volume");
+  // A short per-source breakdown follows the total, from the same derivation.
+  assert.match(card, /const sourceRows = Object\.values\(sources\)/);
+  assert.match(card, /sourceRows\.map\(describeSource\)/);
   assert.match(card, /source\.label/);
+  assert.match(
+    card,
+    /activeCount: number/,
+    "the active count is handed in, not recounted from the rows",
+  );
+  assert.doesNotMatch(card, /targets\.filter\(/, "the card keeps no count of its own");
 });
 
 test("a failed Grafana read makes the total Unavailable, never zero", () => {
   assert.match(
     card,
-    /volume\.totalClicksPerDay === null[\s\S]*?Unavailable/,
-    "the null branch renders the word",
+    /const grafanaUnreadable = sources\.grafana\.state === "unavailable"/,
+    "the state's own word decides the branch",
+  );
+  assert.match(
+    card,
+    /grafanaUnreadable[\s\S]*?Unavailable/,
+    "the unavailable branch renders the word",
   );
   assert.match(
     card,
@@ -115,13 +128,16 @@ test("a failed Grafana read makes the total Unavailable, never zero", () => {
   );
   assert.match(
     card,
-    /source\.clicksPerDay === null[\s\S]*?unavailable/,
+    /if \(source\.state === "unavailable"\) return `\$\{source\.label\} unavailable`/,
     "the per-source breakdown distinguishes unavailable from paused",
   );
 });
 
 test("a disabled source is shown as paused, contributing nothing", () => {
-  assert.match(card, /if \(!source\.enabled\) return `\$\{source\.label\} paused`/);
+  assert.match(
+    card,
+    /if \(source\.state === "disabled"\) return `\$\{source\.label\} paused`/,
+  );
 });
 
 test("Pause all is beside the aggregate line and posts to its own action", () => {

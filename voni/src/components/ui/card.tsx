@@ -35,9 +35,13 @@ function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
 
 function CardTitle({
   className,
-  as: Tag = "h2",
+  // A card sits under a page section heading, so its own title is one level
+  // down. The default was `h2`, which let every card read as a section and made
+  // the page's outline (h1 → h2 card → h2 card) say the whole console was a
+  // list of sections with no structure inside them.
+  as: Tag = "h3",
   ...props
-}: React.ComponentProps<"div"> & { as?: "div" | "h2" | "h3" }) {
+}: React.ComponentProps<"div"> & { as?: "div" | "h2" | "h3" | "h4" }) {
   return (
     <Tag
       data-slot="card-title"

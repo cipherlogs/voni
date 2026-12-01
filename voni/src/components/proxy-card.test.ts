@@ -72,7 +72,7 @@ test("client-down, short-of-exits and out-of-quota are three different stories",
 });
 
 test("the card shows the exits, their cities, changes spent and the last failure", () => {
-  assert.match(card, /reported\?\.pool \?\? \[\]/, "ready exits are read from the report");
+  assert.match(card, /const exits = pool\.exits/, "ready exits are the derived list");
   assert.match(card, /exit\.ip/);
   assert.match(card, /exit\.city/);
   assert.match(card, /exit\.asn/);
@@ -94,23 +94,32 @@ test("the page renders the card with its action, and no dead locked prop", () =>
   );
 });
 
-test("the header shows the pool's effective limit, not the bare requested target", () => {
+test("the header shows the derived effective limit, not the bare requested target", () => {
   assert.match(
     card,
-    /effectivePoolLimit\(settings\.poolTarget, reportedPoolLimit\(health\)\)/,
-    "the limit is chosen once, by the one helper",
+    /pool: ConsoleState\["pool"\]/,
+    "the pool state arrives as one prop",
   );
-  assert.match(card, /of \{limit\.limit\} exits ready/, "the header counts against that limit");
+  assert.match(card, /of \{pool\.effectiveLimit\} exits ready/, "the header counts against that limit");
   assert.doesNotMatch(
     card,
     /of \{settings\.poolTarget\} exits ready/,
     "the header no longer promises the target the pool cannot hold",
   );
-  assert.match(card, /poolLimitGap\(/, "a gap is explained, not just shown as a smaller number");
-  assert.doesNotMatch(card, /Math\.min\(/, "the card takes no minimum of its own");
   assert.match(
     card,
-    /describeProxyHealth\(health, settings\.poolTarget, limit\.limit\)/,
+    /poolLimitGapText\(pool\.effectiveLimit, settings\.poolTarget\)/,
+    "a gap is explained, not just shown as a smaller number",
+  );
+  assert.doesNotMatch(card, /Math\.min\(/, "the card takes no minimum of its own");
+  assert.doesNotMatch(
+    card,
+    /effectivePoolLimit\(|reportedPoolLimit\(/,
+    "the one helper already picked the limit in the derivation",
+  );
+  assert.match(
+    card,
+    /describeProxyHealth\(health, settings\.poolTarget, pool\.effectiveLimit\)/,
     "the verdict is told the same limit, so the headline cannot disagree with the count",
   );
 });
@@ -123,10 +132,18 @@ test("provenance says whether the numbers are live or came from a Segment report
     /Last Segment report · \$\{health\.runnerOs\}/,
     "a report names its runner OS",
   );
-  assert.match(card, /proxyReportAge\(/, "a report names its age");
+  assert.match(
+    card,
+    /pool\.perOs\.find\(\(row\) => row\.os === stored\.runnerOs\)\?\.age/,
+    "a report names the age the derived state already measured",
+  );
   assert.match(card, /"Stale report"/, "a stale report gets its own badge, not Ready");
   assert.match(card, /nothing here is live/, "a stale report says it is not live");
-  assert.match(card, /Last report, not a live reading/);
+  assert.doesNotMatch(
+    card,
+    /Last report, not a live reading/,
+    "the stale condition is stated once, not in a second Alert",
+  );
 });
 
 test("a report with no bucket snapshot reads as unknown, never as 0 of 0 changes", () => {
@@ -134,9 +151,15 @@ test("a report with no bucket snapshot reads as unknown, never as 0 of 0 changes
   assert.doesNotMatch(card, /0 of 0 changes/);
 });
 
-test("the page reads the report-aware health and passes the request clock", () => {
+test("the page reads the report-aware health and passes the derived pool", () => {
   assert.match(page, /readProxyHealthOrReport\(\)/);
-  assert.match(page, /now=\{now\}/, "one clock decides every age on the card");
+  assert.match(page, /pool=\{state\.pool\}/, "pool facts arrive as the derived state");
+  assert.match(page, /health=\{proxyHealth\}/, "the card keeps the change budget read");
+  assert.doesNotMatch(
+    card,
+    /now: Date|proxyReportAge\(|isProxyReportStale\(/,
+    "one clock decided every age before the card rendered",
+  );
 });
 
 /**
@@ -150,8 +173,13 @@ test("the page reads the report-aware health and passes the request clock", () =
 test("a held pool reads Stopped, which is not Live and not a crash", () => {
   assert.match(
     card,
-    /const stopped = RUNNER_OSES\.every\(\(os\) => stoppedOses\.includes\(os\)\)/,
-    "the header's stop is the hold the row carries, for every system",
+    /const stopped = pool\.hold === "stopped"/,
+    "the header's stop is the hold the derived state carries",
+  );
+  assert.match(
+    card,
+    /const disabled = pool\.hold === "disabled"/,
+    "the source switch is a different hold from an operator stop",
   );
   assert.match(
     card,
@@ -165,10 +193,14 @@ test("a held pool reads Stopped, which is not Live and not a crash", () => {
   assert.match(card, /Stopped: nothing dispatches the exits until Start\./);
   assert.match(
     card,
-    /Before the stop: /,
+    /const showLastReport = pool\.ready > 0 && pool\.live === "none"/,
     "the last report's count is not presented as the pool's current state",
   );
-  assert.match(page, /stoppedOses=\{githubConfig\?\.stoppedOses \?\? \[\]\}/);
+  assert.doesNotMatch(
+    page,
+    /stoppedOses/,
+    "the card no longer re-derives the hold from the source row",
+  );
 });
 
 test("Start and Stop are two controls with their own pending state", () => {

@@ -8,11 +8,11 @@ import {
   AffiliateControlPanel,
   ClickSurface,
   type CheckView,
-  type ClickRowView,
   type ProbeView,
 } from "@/components/affiliate-control-panel";
 import { EmailGateForm } from "@/components/email-gate-form";
 import { BurstCard } from "@/components/burst-card";
+import { EmailLockButton } from "@/components/email-lock-button";
 import { GithubSourceCard } from "@/components/github-source-card";
 import { LivePanel } from "@/components/live-panel";
 import { PaceCard } from "@/components/pace-card";
@@ -50,7 +50,10 @@ import {
   runnerClicksSince,
   summariseRunnerClicks,
 } from "@/lib/email/clicks";
-import type { ClickProxyKind } from "@/lib/email/click-report";
+import {
+  CONSOLE_WINDOW_HOURS,
+  deriveConsoleState,
+} from "@/lib/email/console-state";
 import { PAGE_COOKIE, isPageUnlocked } from "@/lib/email/page-gate";
 import { readRotationSetting } from "@/lib/email/rotation";
 import { readLiveSnapshot } from "@/lib/email/live";
@@ -65,11 +68,8 @@ import {
   newestClickByOs,
   readSourceConfig,
 } from "@/lib/email/source-config";
-import {
-  US_PROBES,
-  clicksPerDay as grafanaClicksPerDay,
-} from "@/lib/email/volume";
-import { RUNNER_OSES, clicksPerDay as runnerClicksPerDay } from "@/lib/email/sources";
+import { US_PROBES } from "@/lib/email/volume";
+import { RUNNER_OSES } from "@/lib/email/sources";
 import { BROWSER_CHECK_RUN_URL } from "@/lib/github/dispatch";
 import { secret } from "@/lib/env";
 import {
@@ -101,7 +101,6 @@ export const metadata: Metadata = {
 };
 
 const PAGE_CLICK_LIMIT = 20;
-const STATS_WINDOW_HOURS = 24;
 
 function toCheckView(
   check: SyntheticCheck,
@@ -144,42 +143,6 @@ function toProbeViews(probes: Probe[]): ProbeView[] {
       name: probe.name,
       region: probe.region,
     }));
-}
-
-function toClickRow(row: {
-  id: string;
-  ranAt: Date;
-  target: string;
-  source: string | null;
-  status: number | null;
-  ms: number | null;
-  finalUrl: string | null;
-  userAgent: string | null;
-  device: string | null;
-  browser: string | null;
-  exitIp?: string | null;
-  exitCountry?: string | null;
-  exitAsn?: string | null;
-  proxyKind?: ClickProxyKind | null;
-  failureReason?: string | null;
-}): ClickRowView {
-  return {
-    id: row.id,
-    ranAt: row.ranAt.toISOString(),
-    target: row.target,
-    source: row.source,
-    status: row.status,
-    ms: row.ms,
-    finalUrl: row.finalUrl,
-    userAgent: row.userAgent,
-    device: row.device,
-    browser: row.browser,
-    exitIp: row.exitIp ?? null,
-    exitCountry: row.exitCountry ?? null,
-    exitAsn: row.exitAsn ?? null,
-    proxyKind: row.proxyKind ?? null,
-    failureReason: row.failureReason ?? null,
-  };
 }
 
 /**
@@ -248,19 +211,24 @@ async function EmailPageGate({
         </div>
       </header>
 
-      <div className={`${PUBLIC_CONTAINER} flex flex-col gap-6 py-8 md:py-10`}>
-        <div className="flex max-w-2xl flex-col gap-2">
-          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-            <MailIcon className="size-5" />
-            Email pool
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            A console of sources that send affiliate clicks. Every source draws
-            from the one shared target list at the top; each source card below
-            has its own cadence, health and numbers. A source change applies on
-            its next run. The one-off button is the exception — it runs from
-            voni&apos;s server, not Grafana, and the result says so.
-          </p>
+      <div className={`${PUBLIC_CONTAINER} flex flex-col gap-10 py-8 md:py-10`}>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex max-w-2xl flex-col gap-2">
+            <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
+              <MailIcon className="size-5" />
+              Email pool
+            </h1>
+            <p className="text-muted-foreground text-sm">
+              A console of sources that send affiliate clicks. Every source draws
+              from the one shared target list; each source card below has its own
+              cadence, health and numbers. A source change applies on its next
+              run. The one-off button is the exception — it runs from
+              voni&apos;s server, not Grafana, and the result says so.
+            </p>
+          </div>
+          {/* The page cookie is the write grant too, so the lock belongs where
+              an operator looks for a page-level control: the header. */}
+          <EmailLockButton />
         </div>
 
         <Suspense fallback={<PanelSkeleton />}>
@@ -291,7 +259,7 @@ function PanelSkeleton() {
       className="grid gap-6"
     >
       <CardListSkeleton rows={3} />
-      <TableSkeleton rows={6} columns={8} />
+      <TableSkeleton rows={6} columns={10} />
     </div>
   );
 }
@@ -302,7 +270,7 @@ function PanelSkeleton() {
  * renders the gate screen instead and never arrives here. That is why no card
  * takes a `locked` prop: there is no unlocked console that still renders one.
  *
- * The four reads share this boundary. Cookies make this subtree dynamic, so it
+ * The reads share this boundary. Cookies make this subtree dynamic, so it
  * streams behind the static shell instead of blocking the page's first paint
  * (and `cacheComponents` requires the boundary).
  *
@@ -353,10 +321,10 @@ async function EmailControlData({
     getCheck(id),
     listProbes(),
     // The Grafana card shows its own numbers, so its read is narrowed too.
-    affiliateClickStats(STATS_WINDOW_HOURS, now, "grafana"),
+    affiliateClickStats(CONSOLE_WINDOW_HOURS, now, "grafana"),
     // The shared table's stats follow its filter; `undefined` is All.
     affiliateClickStats(
-      STATS_WINDOW_HOURS,
+      CONSOLE_WINDOW_HOURS,
       now,
       selectedSource ?? undefined,
     ),
@@ -392,143 +360,150 @@ async function EmailControlData({
     checkResult.ok ? checkResult.data.targetSelection : null,
   );
 
-  // A paused target is not clicked by any source, so it is neither part of the
-  // card's denominator nor of the volume the card promises.
-  const activeTargets = targets.filter((target) => target.enabled);
+  // The one derivation. Every number the console renders is computed here once:
+  // the daily volumes and their basis, the pace figures, the pool's hold,
+  // liveness, effective limit and per-OS readiness, and the click totals for the
+  // selected scope. The page hands fields of the result to the sections; no
+  // section does this arithmetic again.
+  const state = deriveConsoleState({
+    now,
+    targets,
+    // A failed check read is `null` (Unavailable), never a disabled check: "we
+    // could not see it" and "it is off" are different facts.
+    grafanaCheck: checkResult.ok
+      ? {
+          enabled: checkResult.data.enabled,
+          frequencyMs: checkResult.data.frequencyMs,
+          probeIds: checkResult.data.probeIds,
+          clicksPerRun: checkResult.data.clicksPerRun,
+        }
+      : null,
+    grafanaTotals: {
+      total: stats.total,
+      byStatus: stats.byStatus,
+      avgMs: stats.avgMs,
+      byDevice: stats.byDevice,
+    },
+    scopeTotals: {
+      total: surfaceStats.total,
+      byStatus: surfaceStats.byStatus,
+      avgMs: surfaceStats.avgMs,
+      byDevice: surfaceStats.byDevice,
+    },
+    rows: clicks,
+    github: githubConfig,
+    proxySettings,
+    proxyHealth,
+    live,
+    scope: selectedSource,
+    // The live snapshot watches the producer the ticker runs; its grouped
+    // failures are therefore GitHub's. The state caps and scopes them once, so
+    // the activity section does not group a second time.
+    failures: [{ producer: GITHUB_SOURCE_PRODUCER, rows: live.failures }],
+  });
 
+  // The two consumers that need URLs rather than a count — the one-off picker
+  // and the runner summary — read the same active rows. The count itself is
+  // `state.targets.activeCount`; nothing here recounts it.
+  const activeRows = state.targets.rows.filter((target) => target.enabled);
   const githubSummary = summariseRunnerClicks(
     githubClicks,
-    activeTargets.map((target) => target.url),
+    activeRows.map((target) => target.url),
   );
 
-  // Ticket 09: the aggregate the console exists to show. Both terms come from
-  // the volume modules the cards already render — Grafana's from the live
-  // check, GitHub's from the saved schedule, the active targets and the closed
-  // OS set — so the header cannot grow a second formula. Disabled sources
-  // contribute 0; a Grafana read that failed is `null` (Unavailable), never 0,
-  // because "we could not see the check" and "the check is off" are different
-  // facts. Burst is on demand, so it has no daily volume to add.
-  const grafanaVolume =
-    checkResult.ok && checkResult.data.enabled
-      ? grafanaClicksPerDay(
-          checkResult.data.frequencyMs,
-          checkResult.data.probeIds.length,
-          checkResult.data.clicksPerRun,
-        )
-      : checkResult.ok
-        ? 0
-        : null;
-  const githubVolume =
-    githubConfig?.enabled === true
-      ? runnerClicksPerDay(
-          githubConfig.intervalSeconds,
-          githubConfig.windowSeconds,
-          githubConfig.segmentSeconds,
-          githubConfig.restartSeconds,
-          activeTargets.length,
-          RUNNER_OSES.length,
-        )
-      : 0;
-  const totalClicksPerDay =
-    grafanaVolume === null ? null : grafanaVolume + githubVolume;
-
   return (
-    <div className="grid gap-6">
-      {/* First, because it answers the only question an operator opens this page
-          to ask: is it clicking, right now, and how many. */}
-      <LivePanel initial={live} />
-      {/* The one control an operator reaches for: a rate, not a restart gap.
-          It sits here rather than inside the GitHub card because the card is
-          folded by default, and a folded control is the same as no control. */}
-      <PaceCard
-        settings={
-          githubConfig === null
-            ? null
-            : {
-                enabled: githubConfig.enabled,
-                intervalSeconds: githubConfig.intervalSeconds,
-                windowSeconds: githubConfig.windowSeconds,
-                segmentSeconds: githubConfig.segmentSeconds,
-                restartSeconds: githubConfig.restartSeconds,
-              }
-        }
-        targetCount={activeTargets.length}
-        osCount={RUNNER_OSES.length}
-        measuredLastHour={
-          live.windows.find((window) => window.minutes === 60)?.total ?? null
-        }
-        action={saveGithubPace}
-      />
-      {/* Targets next: one list, every source. The card's own add, pause,
-          resume and remove controls are the only target controls on the page. */}
-      <TargetsCard
-        targets={targets}
-        volume={{
-          totalClicksPerDay,
-          sources: [
-            {
-              label: "Grafana",
-              enabled: checkResult.ok && checkResult.data.enabled,
-              clicksPerDay: grafanaVolume,
-            },
-            {
-              label: "GitHub",
-              enabled: githubConfig?.enabled === true,
-              clicksPerDay: githubVolume,
-            },
-          ],
-        }}
-        addTarget={addTarget}
-        toggleTarget={toggleTarget}
-        removeTarget={removeTarget}
-        pauseAll={pauseAllSources}
-      />
-      {/* Rotation sits with the targets, not inside a source card: one list,
-          one way of drawing from it, and every producer reads this setting. */}
-      <RotationCard
-        mode={rotation}
-        chosen={rotationSetting !== null}
-        action={saveRotation}
-      />
-      {/* The exit layer sits beside the targets and before the sources: it is
-          shared by every click, and an operator should see whether the pool can
-          serve a click before reading any source that claims to send them. */}
-      <ProxyCard
-        settings={proxySettings}
-        health={proxyHealth}
-        now={now}
-        action={saveProxy}
-        // Ticket 08/09: the header reads the hold the row carries, so a stopped
-        // pool reads Stopped instead of Live-then-Stale. The GitHub source owns
-        // the pool's runs today; an absent row is "nothing is held".
-        stoppedOses={githubConfig?.stoppedOses ?? []}
-        startPool={startPool}
-        stopPool={stopPool}
-      />
-      <section className="grid gap-6" aria-labelledby="email-sources-heading">
+    <div className="grid gap-10">
+      {/* Pool first: it answers whether a click can leave with a US exit at all. */}
+      <section aria-labelledby="email-pool-heading" className="grid gap-4">
         <h2
-          id="email-sources-heading"
+          id="email-pool-heading"
           className="text-lg font-semibold tracking-tight"
         >
-          Sources
+          Pool
         </h2>
+        <ProxyCard
+          settings={proxySettings}
+          pool={state.pool}
+          health={proxyHealth}
+          action={saveProxy}
+          startPool={startPool}
+          stopPool={stopPool}
+        />
+      </section>
+
+      {/* The one list every source draws from, and the one way it is drawn. */}
+      <section aria-labelledby="email-targets-heading" className="grid gap-4">
+        <h2
+          id="email-targets-heading"
+          className="text-lg font-semibold tracking-tight"
+        >
+          Targets
+        </h2>
+        <TargetsCard
+          targets={state.targets.rows}
+          activeCount={state.targets.activeCount}
+          volume={state.volume}
+          sources={state.sources}
+          addTarget={addTarget}
+          toggleTarget={toggleTarget}
+          removeTarget={removeTarget}
+          pauseAll={pauseAllSources}
+        />
+        <RotationCard
+          mode={rotation}
+          chosen={rotationSetting !== null}
+          action={saveRotation}
+        />
+      </section>
+
+      {/* The producers of clicks. Each card renders that source's own derived
+          volume; the console never sums them a second time. */}
+      <section aria-labelledby="email-delivery-heading" className="grid gap-4">
+        <h2
+          id="email-delivery-heading"
+          className="text-lg font-semibold tracking-tight"
+        >
+          Delivery
+        </h2>
+        {/* The one control an operator reaches for: a rate, not a restart gap.
+            It sits outside every fold, because a folded control is no control. */}
+        <PaceCard
+          settings={
+            githubConfig === null
+              ? null
+              : {
+                  enabled: githubConfig.enabled,
+                  intervalSeconds: githubConfig.intervalSeconds,
+                  windowSeconds: githubConfig.windowSeconds,
+                  segmentSeconds: githubConfig.segmentSeconds,
+                  restartSeconds: githubConfig.restartSeconds,
+                }
+          }
+          targetCount={state.targets.activeCount}
+          osCount={RUNNER_OSES.length}
+          pace={state.pace}
+          action={saveGithubPace}
+        />
         <AffiliateControlPanel
           check={checkResult.ok ? toCheckView(checkResult.data, rotation) : null}
           checkError={checkResult.ok ? null : checkResult.message}
           probes={probesResult.ok ? toProbeViews(probesResult.data) : []}
-          oneOffTargets={targets
-            .filter((target) => target.enabled)
-            .map((target) => ({ id: target.id, url: target.url }))}
+          oneOffTargets={activeRows.map((target) => ({
+            id: target.id,
+            url: target.url,
+          }))}
           stats={{
             total: stats.total,
             byStatus: stats.byStatus,
             avgMs: stats.avgMs,
             byDevice: stats.byDevice,
           }}
+          clicksPerDay={state.sources.grafana.clicksPerDay}
         />
         <GithubSourceCard
           config={githubConfig}
-          targetCount={activeTargets.length}
+          targetCount={state.targets.activeCount}
+          clicksPerDay={state.sources.github.clicksPerDay}
           newestByOs={githubNewest}
           summary={githubSummary}
           basis={
@@ -548,18 +523,23 @@ async function EmailControlData({
           defaultZones={US_ZONES.map((zone) => zone.id)}
         />
       </section>
-      {/* The shared click history: every source writes through the same intake,
-          so its table belongs to the console rather than to one source card. */}
-      <ClickSurface
-        stats={{
-          total: surfaceStats.total,
-          byStatus: surfaceStats.byStatus,
-          avgMs: surfaceStats.avgMs,
-          byDevice: surfaceStats.byDevice,
-        }}
-        clicks={clicks.map(toClickRow)}
-        sources={sourceChips}
-      />
+
+      {/* What the whole pipeline has done. The live panel is activity, not pool
+          health: it polls clicks and the last dispatch. */}
+      <section aria-labelledby="email-activity-heading" className="grid gap-4">
+        <h2
+          id="email-activity-heading"
+          className="text-lg font-semibold tracking-tight"
+        >
+          Activity
+        </h2>
+        <LivePanel initial={live} />
+        <ClickSurface
+          stats={state.clicks.totals}
+          clicks={state.clicks.rows}
+          sources={sourceChips}
+        />
+      </section>
     </div>
   );
 }

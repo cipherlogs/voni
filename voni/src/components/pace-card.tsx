@@ -16,7 +16,6 @@ import { Input } from "@/components/ui/input";
 import type { ControlState } from "@/app/email/actions";
 import {
   describePace,
-  paceRange,
   passesFor,
   planPace,
   type PacePlan,
@@ -24,7 +23,6 @@ import {
 import {
   CLICKS_PER_SEGMENT_BUDGET,
   RUNNER_STARTUP_SECONDS,
-  clicksPerDay,
 } from "@/lib/email/sources";
 
 /**
@@ -46,13 +44,23 @@ export type PaceCardSettings = {
   restartSeconds: number;
 };
 
+/** The pace facts the console derived once, in the card's own terms. */
+export type PaceCardView = {
+  /** What the saved schedule is worth, from the scheduler's own arithmetic. */
+  configured: number;
+  /** Clicks/day projected from the last hour; 0 when nothing was measured. */
+  measured: number;
+  ceiling: number;
+  range: [number, number];
+};
+
 export type PaceCardProps = {
   /** The saved row, or null when the source is not seeded. */
   settings: PaceCardSettings | null;
   targetCount: number;
   osCount: number;
-  /** Clicks the runners recorded in the last hour, or null when unread. */
-  measuredLastHour: number | null;
+  /** The one derived pace state; the card renders it and never re-derives it. */
+  pace: PaceCardView;
   action: (previous: ControlState, formData: FormData) => Promise<ControlState>;
 };
 
@@ -62,42 +70,15 @@ function formatPerDay(value: number): string {
   return value.toLocaleString("en-US");
 }
 
-/** What the saved row is worth, by the same arithmetic the ticker obeys. */
-function currentRate(
-  settings: PaceCardSettings | null,
-  targetCount: number,
-  osCount: number,
-): number {
-  if (settings === null) return 0;
-  return clicksPerDay(
-    settings.intervalSeconds,
-    settings.windowSeconds,
-    settings.segmentSeconds,
-    settings.restartSeconds,
-    targetCount,
-    osCount,
-  );
-}
-
-/** "≈ 2,400/day" from an hourly count, so the two numbers are comparable. */
-function fromHourly(clicks: number): number {
-  return Math.round(clicks * 24);
-}
-
 export function PaceCard({
   settings,
   targetCount,
   osCount,
-  measuredLastHour,
+  pace,
   action,
 }: PaceCardProps) {
-  const range = paceRange({
-    intervalSeconds: settings?.intervalSeconds ?? 15,
-    windowSeconds: settings?.windowSeconds ?? 86_400,
-    targetCount,
-    osCount,
-  });
-  const currentPerDay = currentRate(settings, targetCount, osCount);
+  const [minPerDay, maxPerDay] = pace.range;
+  const currentPerDay = pace.configured;
 
   // The draft target starts at what is saved, so opening the card and pressing
   // save changes nothing by accident.
@@ -115,15 +96,14 @@ export function PaceCard({
   const [state, formAction, saving] = useActionState(action, INITIAL);
   useActionToast(state, "Could not save the pace", { successTitle: "Pace saved" });
 
-  const reachesCeiling = target >= range.maxPerDay;
-  const measuredPerDay =
-    measuredLastHour === null ? null : fromHourly(measuredLastHour);
+  const reachesCeiling = target >= pace.ceiling;
+  const measuredPerDay = pace.measured;
 
   return (
     <Card data-testid="email-pace-card">
       <CardHeader className="gap-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <CardTitle as="h2" className="flex items-center gap-2">
+          <CardTitle className="flex items-center gap-2">
             <span className="text-muted-foreground" aria-hidden>
               <Gauge className="size-4" />
             </span>
@@ -159,7 +139,7 @@ export function PaceCard({
                     targetCount,
                     osCount,
                   },
-                  currentPerDay || range.minPerDay,
+                  currentPerDay || minPerDay,
                 ),
                 settings?.intervalSeconds ?? 15,
               )}
@@ -169,22 +149,20 @@ export function PaceCard({
           <div data-testid="email-pace-measured">
             <p className="text-muted-foreground font-mono text-xs">Measured</p>
             <p className="text-2xl font-semibold tracking-tight">
-              {measuredPerDay === null ? "—" : formatPerDay(measuredPerDay)}
+              {formatPerDay(measuredPerDay)}
               <span className="text-muted-foreground ml-1 text-sm font-normal">
                 clicks/day
               </span>
             </p>
             <p className="text-muted-foreground text-xs">
-              {measuredLastHour === null
-                ? "Not read yet."
-                : `${measuredLastHour} click${measuredLastHour === 1 ? "" : "s"} in the last hour. Includes failures.`}
+              Projected from the last hour&apos;s count. Includes failures.
             </p>
           </div>
 
           <div data-testid="email-pace-ceiling">
             <p className="text-muted-foreground font-mono text-xs">Ceiling</p>
             <p className="text-2xl font-semibold tracking-tight">
-              {formatPerDay(range.maxPerDay)}
+              {formatPerDay(pace.ceiling)}
               <span className="text-muted-foreground ml-1 text-sm font-normal">
                 clicks/day
               </span>
@@ -205,30 +183,30 @@ export function PaceCard({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setTarget(range.minPerDay)}
+              onClick={() => setTarget(minPerDay)}
               disabled={saving}
             >
-              Slowest ({formatPerDay(range.minPerDay)})
+              Slowest ({formatPerDay(minPerDay)})
             </Button>
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() =>
-                setTarget(Math.round((range.minPerDay + range.maxPerDay) / 2))
+                setTarget(Math.round((minPerDay + maxPerDay) / 2))
               }
               disabled={saving}
             >
-              Half ({formatPerDay(Math.round((range.minPerDay + range.maxPerDay) / 2))})
+              Half ({formatPerDay(Math.round((minPerDay + maxPerDay) / 2))})
             </Button>
             <Button
               type="button"
               variant={reachesCeiling ? "default" : "outline"}
               size="sm"
-              onClick={() => setTarget(range.maxPerDay)}
+              onClick={() => setTarget(maxPerDay)}
               disabled={saving}
             >
-              As fast as possible ({formatPerDay(range.maxPerDay)})
+              As fast as possible ({formatPerDay(maxPerDay)})
             </Button>
           </div>
 
@@ -252,8 +230,8 @@ export function PaceCard({
               className="max-w-48"
             />
             <FieldDescription>
-              Range at the current settings: {formatPerDay(range.minPerDay)} to{" "}
-              {formatPerDay(range.maxPerDay)} clicks/day. The window
+              Range at the current settings: {formatPerDay(minPerDay)} to{" "}
+              {formatPerDay(maxPerDay)} clicks/day. The window
               ({Math.round((settings?.windowSeconds ?? 86_400) / 3_600)} h a
               day) and the interval (
               {settings?.intervalSeconds ?? 15} s) are on the GitHub card below.

@@ -111,8 +111,19 @@ export function reportedPoolLimit(read: ProxyHealthRead): number | null {
  *
  * Null rather than "5 of 5": a header that says the pool matches the request is
  * noise, and the surfaces that show the limit already say it once.
+ *
+ * The console card holds the limit as a number (the derived state does not keep
+ * the two inputs), so it calls this form; `poolLimitGap` is the same sentence
+ * for callers that still hold the whole `EffectivePoolLimit`.
  */
+export function poolLimitGapText(
+  limit: number,
+  requested: number,
+): string | null {
+  return limit < requested ? `${limit} of ${requested} requested` : null;
+}
+
 export function poolLimitGap(limit: EffectivePoolLimit): string | null {
   if (limit.reason !== "reported-below-requested") return null;
-  return `${limit.limit} of ${limit.requested} requested`;
+  return poolLimitGapText(limit.limit, limit.requested);
 }

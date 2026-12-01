@@ -87,6 +87,13 @@ export type GithubSourceCardProps = {
   config: GithubSourceConfigView | null;
   /** The active shared target count — the denominator of `targets x/x`. */
   targetCount: number;
+  /**
+   * The one clicks-per-day figure the console derived for this source, or null
+   * when its read failed. The header renders it; the draft preview below keeps
+   * its own arithmetic because it answers "what would this unsaved schedule
+   * click", which is not a fact the derived state holds.
+   */
+  clicksPerDay: number | null;
   /** Newest click per OS, the heartbeat the ticker also reads. */
   newestByOs: Partial<Record<RunnerOs, Date>>;
   /** This source's clicks for the basis window, already folded. */
@@ -454,6 +461,7 @@ function StatusField({
 export function GithubSourceCard({
   config,
   targetCount,
+  clicksPerDay: sourceClicksPerDay,
   newestByOs,
   summary,
   basis,
@@ -518,18 +526,6 @@ export function GithubSourceCard({
     config !== null &&
     enabled &&
     !insideWindow(now, config.windowSeconds, config.windowStartHour);
-  // The one volume arithmetic in the repo; a second formula would let the
-  // header and the scheduler disagree about what the source commands.
-  const perDay = config
-    ? clicksPerDay(
-        config.intervalSeconds,
-        config.windowSeconds,
-        config.segmentSeconds,
-        config.restartSeconds,
-        targetCount,
-        RUNNER_OSES.length,
-      )
-    : null;
   // The number the operator sees before saving, from the same formula.
   const previewPerDay = clicksPerDay(
     draftInterval,
@@ -581,7 +577,10 @@ export function GithubSourceCard({
             ? { label: "Enabled", variant: "default" }
             : { label: "Disabled", variant: "outline" },
         volume: {
-          value: perDay === null ? "—" : formatCount(perDay),
+          value:
+            config === null || sourceClicksPerDay === null
+              ? "—"
+              : formatCount(sourceClicksPerDay),
           label: "clicks/day",
         },
         health: !configured

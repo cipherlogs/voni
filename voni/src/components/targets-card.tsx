@@ -32,6 +32,11 @@ import {
 import { Input } from "@/components/ui/input";
 import type { PauseAllState, PauseOutcome } from "@/app/email/actions";
 import { formatCount, useActionToast, useIntentActionState } from "@/components/action-feedback";
+import type {
+  ConsoleSourceId,
+  ConsoleVolume,
+  SourceView,
+} from "@/lib/email/console-state";
 import type { TargetState, TargetView } from "@/lib/email/target-state";
 import { targetHost } from "@/lib/email/target-url";
 
@@ -49,28 +54,14 @@ import { targetHost } from "@/lib/email/target-url";
  * its own body, so a request that skips this card is still refused.
  */
 
-/**
- * What each continuous source commands per day, as the page read it.
- *
- * `clicksPerDay: null` means the source could not be read (Grafana is down or
- * not configured) — a fact, not a zero. `enabled: false` means the source is
- * paused and contributes nothing, which is a zero the page is entitled to add.
- */
-export type SourceVolumeView = {
-  label: string;
-  enabled: boolean;
-  clicksPerDay: number | null;
-};
-
-export type TargetsVolumeView = {
-  /** Sum over enabled sources; `null` when any enabled read failed. */
-  totalClicksPerDay: number | null;
-  sources: SourceVolumeView[];
-};
-
 export type TargetsCardProps = {
   targets: TargetView[];
-  volume: TargetsVolumeView;
+  /** The one active count the console derived; the header never recounts it. */
+  activeCount: number;
+  /** The one derived volume figure and the sentence that names it. */
+  volume: ConsoleVolume;
+  /** Each source's own state and rate, from the same derivation. */
+  sources: Record<ConsoleSourceId, SourceView>;
   addTarget: (previous: TargetState, formData: FormData) => Promise<TargetState>;
   toggleTarget: (
     previous: TargetState,
@@ -92,10 +83,10 @@ const INITIAL: TargetState = { ok: false };
 const INITIAL_PAUSE: PauseAllState = { ok: false };
 
 /** One clause of the breakdown: unavailable, paused, or a number. */
-function describeSource(source: SourceVolumeView): string {
-  if (source.clicksPerDay === null) return `${source.label} unavailable`;
-  if (!source.enabled) return `${source.label} paused`;
-  return `${source.label} ${formatCount(source.clicksPerDay)}`;
+function describeSource(source: SourceView): string {
+  if (source.state === "unavailable") return `${source.label} unavailable`;
+  if (source.state === "disabled") return `${source.label} paused`;
+  return `${source.label} ${formatCount(source.clicksPerDay ?? 0)}`;
 }
 
 /** Pause all's per-source sentences, so a failure is words, not a spinner. */
@@ -267,9 +258,11 @@ function TargetRow({
  */
 function PauseAllControl({
   volume,
+  sources,
   pauseAll,
 }: {
-  volume: TargetsVolumeView;
+  volume: ConsoleVolume;
+  sources: TargetsCardProps["sources"];
   pauseAll: TargetsCardProps["pauseAll"];
 }) {
   const [state, pauseAction, pausingAll] = useActionState(
@@ -297,13 +290,17 @@ function PauseAllControl({
       ),
   });
 
-  const enabledCount = volume.sources.filter((source) => source.enabled).length;
+  const sourceRows = Object.values(sources);
+  const enabledCount = sourceRows.filter(
+    (source) => source.state === "enabled",
+  ).length;
+  const grafanaUnreadable = sources.grafana.state === "unavailable";
 
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <p className="text-sm" data-testid="email-targets-volume">
-          {volume.totalClicksPerDay === null ? (
+          {grafanaUnreadable ? (
             <>
               Total <span className="font-medium">Unavailable</span> —
               Grafana&apos;s check could not be read, so the total is unknown
@@ -313,14 +310,14 @@ function PauseAllControl({
             <>
               Total{" "}
               <span className="font-medium">
-                {formatCount(volume.totalClicksPerDay)} clicks/day
+                {formatCount(volume.clicksPerDay)} clicks/day
               </span>{" "}
               across {enabledCount} enabled source
               {enabledCount === 1 ? "" : "s"}.
             </>
           )}
           <span className="text-muted-foreground mt-1 block font-mono text-xs">
-            {volume.sources.map(describeSource).join(" · ")}
+            {sourceRows.map(describeSource).join(" · ")}
           </span>
         </p>
 
@@ -364,13 +361,14 @@ function PauseAllControl({
 
 export function TargetsCard({
   targets,
+  activeCount,
   volume,
+  sources,
   addTarget,
   toggleTarget,
   removeTarget,
   pauseAll,
 }: TargetsCardProps) {
-  const active = targets.filter((target) => target.enabled).length;
   const { open, onOpenChange } = useCardDisclosure("email-targets-card");
 
   return (
@@ -393,13 +391,17 @@ export function TargetsCard({
           </CardDescription>
           <CardAction>
             <Badge variant="outline">
-              {active} of {targets.length} active
+              {activeCount} of {targets.length} active
             </Badge>
           </CardAction>
           {/* The aggregate sits in the header, not the body: a source's number
               and the sum are the two facts a collapsed card may never hide. */}
           <div className="col-span-full w-full">
-            <PauseAllControl volume={volume} pauseAll={pauseAll} />
+            <PauseAllControl
+              volume={volume}
+              sources={sources}
+              pauseAll={pauseAll}
+            />
           </div>
         </CardHeader>
 
