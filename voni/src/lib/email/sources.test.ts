@@ -292,6 +292,8 @@ const schedule = {
   // One minute of clicking, one minute to replace the runner: a 2-minute cycle.
   segmentSeconds: 60,
   restartSeconds: 60,
+  // The column's default: nothing is stopped, so nothing is held.
+  stoppedOses: [],
 } as const;
 
 test("an OS with no recent click is due; a live one is not", () => {
@@ -426,5 +428,175 @@ test("the throttle does not hide an out-of-window source", () => {
   assert.equal(decision.kind, "silent");
   if (decision.kind === "silent") {
     assert.equal(decision.reason, "outside_window");
+  }
+});
+
+test("an OS on hold is never due, at any clock", () => {
+  // Held and silent: no click has ever arrived for it, and no click ever will
+  // while the operator holds it. Nothing about the clock may change that.
+  for (const iso of [
+    "2026-03-04T07:00:00Z", // the moment the window opens
+    "2026-03-04T09:00:00Z", // two hours in
+    "2026-03-04T12:00:00Z", // the middle
+    "2026-03-04T18:59:00Z", // the last minute before the window closes
+  ]) {
+    const decision = decideDue({
+      ...schedule,
+      stoppedOses: ["windows"],
+      now: at(iso),
+      lastDispatchedAt: null,
+      newestClickByOs: { ubuntu: null, windows: null, macos: null },
+    });
+
+    assert.equal(decision.kind, "due", iso);
+    if (decision.kind === "due") assert.deepEqual(decision.os, ["ubuntu", "macos"], iso);
+  }
+
+  // A long-silent held OS is still not due, however far past the threshold.
+  const veryLate = decideDue({
+    ...schedule,
+    stoppedOses: ["windows"],
+    now: at("2026-03-04T18:00:00Z"),
+    lastDispatchedAt: null,
+    newestClickByOs: {
+      ubuntu: at("2026-03-04T17:59:30Z"),
+      windows: at("2026-03-04T06:00:00Z"),
+      macos: at("2026-03-04T17:59:30Z"),
+    },
+  });
+  assert.equal(veryLate.kind, "live");
+});
+
+test("clearing the hold makes the OS due under the normal liveness rule", () => {
+  // Held today: the ticker leaves it alone however dead it looks.
+  const held = decideDue({
+    ...schedule,
+    stoppedOses: ["windows"],
+    now: at("2026-03-04T09:00:00Z"),
+    lastDispatchedAt: null,
+    newestClickByOs: { ubuntu: null, windows: null, macos: null },
+  });
+  assert.equal(held.kind, "due");
+  if (held.kind === "due") assert.deepEqual(held.os, ["ubuntu", "macos"]);
+
+  // Start clears the hold; the OS is now judged by the same rule as its peers
+  // and is due because it is silent.
+  const cleared = decideDue({
+    ...schedule,
+    stoppedOses: [],
+    now: at("2026-03-04T09:00:00Z"),
+    lastDispatchedAt: null,
+    newestClickByOs: { ubuntu: null, windows: null, macos: null },
+  });
+  assert.equal(cleared.kind, "due");
+  if (cleared.kind === "due") {
+    assert.deepEqual(cleared.os, ["ubuntu", "windows", "macos"]);
+  }
+
+  // Clearing a hold is not itself a dispatch: a cleared OS that is clicking
+  // again stays live.
+  const clearedAndClicking = decideDue({
+    ...schedule,
+    stoppedOses: [],
+    now: at("2026-03-04T09:00:00Z"),
+    lastDispatchedAt: null,
+    newestClickByOs: {
+      ubuntu: at("2026-03-04T08:59:30Z"),
+      windows: at("2026-03-04T08:59:30Z"),
+      macos: at("2026-03-04T08:59:30Z"),
+    },
+  });
+  assert.equal(clearedAndClicking.kind, "live");
+});
+
+test("a disabled source stays silent whether or not it is held", () => {
+  for (const stoppedOses of [[], ["windows"], ["ubuntu", "windows", "macos"]] as const) {
+    const decision = decideDue({
+      ...schedule,
+      enabled: false,
+      stoppedOses,
+      now: at("2026-03-04T09:00:00Z"),
+      lastDispatchedAt: null,
+      newestClickByOs: {},
+    });
+
+    assert.equal(decision.kind, "silent", JSON.stringify(stoppedOses));
+    if (decision.kind === "silent") assert.equal(decision.reason, "disabled");
+  }
+});
+
+test("a held OS does not change the other OSes' decisions", () => {
+  // Nothing is dead apart from the held OS: the source is live, not due.
+  const allClicking = decideDue({
+    ...schedule,
+    stoppedOses: ["windows"],
+    now: at("2026-03-04T09:00:00Z"),
+    lastDispatchedAt: null,
+    newestClickByOs: {
+      ubuntu: at("2026-03-04T08:59:30Z"),
+      macos: at("2026-03-04T08:59:30Z"),
+    },
+  });
+  assert.equal(allClicking.kind, "live");
+
+  // A dead *unheld* OS is still dispatched, and the hold does not lift the
+  // anti-thrash gap for it.
+  const throttled = decideDue({
+    ...schedule,
+    stoppedOses: ["windows"],
+    now: at("2026-03-04T09:00:00Z"),
+    lastDispatchedAt: at("2026-03-04T08:59:30Z"),
+    newestClickByOs: { ubuntu: null, macos: at("2026-03-04T08:59:30Z") },
+  });
+  assert.equal(throttled.kind, "throttled");
+  if (throttled.kind === "throttled") assert.equal(throttled.resumeInSeconds, 30);
+
+  const due = decideDue({
+    ...schedule,
+    stoppedOses: ["windows"],
+    now: at("2026-03-04T09:00:00Z"),
+    lastDispatchedAt: at("2026-03-04T08:59:00Z"),
+    newestClickByOs: { ubuntu: null, macos: at("2026-03-04T08:59:30Z") },
+  });
+  assert.equal(due.kind, "due");
+  if (due.kind === "due") assert.deepEqual(due.os, ["ubuntu"]);
+});
+
+test("a source that stops nothing decides exactly as it did before", () => {
+  const cases = [
+    {
+      label: "all clicking",
+      newestClickByOs: {
+        ubuntu: at("2026-03-04T08:59:30Z"),
+        windows: at("2026-03-04T08:59:45Z"),
+        macos: at("2026-03-04T09:00:00Z"),
+      },
+      kind: "live",
+    },
+    {
+      label: "all silent",
+      newestClickByOs: {},
+      kind: "due",
+    },
+    {
+      label: "one silent",
+      newestClickByOs: { ubuntu: null, macos: at("2026-03-04T09:00:00Z") },
+      kind: "due",
+    },
+  ] as const;
+
+  for (const entry of cases) {
+    const decision = decideDue({
+      ...schedule,
+      // The column's default: the backfill "nothing is stopped today".
+      stoppedOses: [],
+      now: at("2026-03-04T09:00:00Z"),
+      lastDispatchedAt: null,
+      newestClickByOs: entry.newestClickByOs,
+    });
+    assert.equal(decision.kind, entry.kind, entry.label);
+    if (entry.label === "one silent" && decision.kind === "due") {
+      assert.deepEqual(decision.os, ["ubuntu", "windows"]);
+    }
   }
 });

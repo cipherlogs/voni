@@ -187,6 +187,7 @@ export async function runSourceTick(
     restartSeconds: config.restartSeconds,
     now,
     lastDispatchedAt: config.lastDispatchedAt,
+    stoppedOses: config.stoppedOses,
     newestClickByOs: await readNewest(config.producer),
   });
 

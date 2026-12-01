@@ -409,6 +409,14 @@ export type LivenessInput = {
   /** When this source last dispatched anything; null if it never has. */
   lastDispatchedAt: Date | null;
   /**
+   * Operating systems the operator has explicitly stopped.
+   *
+   * A hold, not a disable: a held OS is never due, at any clock, until the hold
+   * is cleared. `enabled` still means the whole source is off; keeping the two
+   * apart is what lets the console say *which* decision the operator made.
+   */
+  stoppedOses: readonly RunnerOs[];
+  /**
    * The newest click seen per OS. Absent or null means that OS has never
    * reported — the source is dead for it. Clicks are the heartbeat; there is no
    * separate healthy flag to get out of step with them.
@@ -441,6 +449,12 @@ export type DueDecision =
  * An OS is dead once its newest click is at least `deadAfterSeconds(interval)`
  * old — or it never clicked. The comparison is half-open on purpose: a click
  * exactly one threshold ago no longer counts as "within" it.
+ *
+ * An OS the operator stopped is held, and a held OS is never due — not at any
+ * clock, and not because its heartbeat aged out. Clearing the hold (Start, or
+ * an explicit dispatch of that system) puts it back under the ordinary
+ * liveness rule; nothing inside this decision ever clears it. A disabled source
+ * wins first, so a source that is off stays silent whether or not it is held.
  */
 export function decideDue(input: LivenessInput): DueDecision {
   if (!input.enabled) return { kind: "silent", reason: "disabled" };
@@ -450,8 +464,10 @@ export function decideDue(input: LivenessInput): DueDecision {
     return { kind: "silent", reason: "outside_window" };
   }
 
+  const held = new Set(input.stoppedOses);
   const threshold = deadAfterSeconds(input.intervalSeconds, input.restartSeconds);
   const due = RUNNER_OSES.filter((os) => {
+    if (held.has(os)) return false;
     const newest = input.newestClickByOs[os];
     if (!newest) return true;
     return (nowMs - newest.getTime()) / 1_000 >= threshold;
