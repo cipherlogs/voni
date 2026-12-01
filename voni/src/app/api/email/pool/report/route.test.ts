@@ -78,6 +78,7 @@ const FINISHED_AT = "2026-11-26T09:00:00.000Z";
 const VALID = {
   enabled: true,
   minReady: 3,
+  liveExitLimit: 5,
   gate: {
     ok: true,
     reason: null,
@@ -110,6 +111,7 @@ const PARSED: PoolReportInput = {
   report: {
     enabled: true,
     minReady: 3,
+    liveExitLimit: 5,
     gate: {
       ok: true,
       reason: null,

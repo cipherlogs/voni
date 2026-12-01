@@ -14,41 +14,51 @@ Companion records: [the baseline](tuxler-exit-baseline.md) and
 [the implementation plan](../tuxler-client-plan.md). The `/email` console itself
 is documented in [email-pool.md](email-pool.md).
 
-## Read this first: one session holds one live exit
+## Read this first: five exits are five sessions, one live exit each
 
 Measured, not assumed (`docs/agents/tuxler-exit-protocol.md`): a newer
-`CHANGE_IP_COUNTRY_CITY` **kills the older exit's tunnel port**. A session
-therefore serves exactly one live exit, and this repo's pool reports
-`liveExitLimit: 1` and holds one. Wherever the sections below say "five exits",
-"three ready US exits", or "clicking spends 0 changes", the protocol has
-superseded them:
+`CHANGE_IP_COUNTRY_CITY` **kills the older exit's tunnel port**, so a Tuxler
+session owns exactly one live exit. That is a cap on a **session**, not on the
+pool: a pool of five exits runs **five sessions**, each holding one. The
+five-exit probe proved both shapes (siblings through one parent, and independent
+logins) hold five answering exits, and
+[ADR-0016](../adr/0016-one-session-per-live-exit.md) records the decision.
 
-- the gate requires `min(3, liveExitLimit)` ready exits, which is one;
-- a **good release retires** the exit it served, and the refill spends **one
-  change** for its replacement, because that port is already dead;
-- so a Click costs **one change** in the free tier's ten-per-bucket budget, and
-  a Segment of four Clicks costs about five;
-- a Click's acquire waits **45 s**, because it is usually waiting out a whole
-  rotation rather than a refill of an already-full pool.
+What that means for the sections below:
 
-A pool of parallel exits would need one session per exit. That is not built and
-has never been measured; the depth/child-bucket machinery below is the seam it
-would use.
+- A **good release costs nothing**. The exit goes back to the ready set with no
+  `CHANGE_IP`, because nothing in the session changed. Only a dead or silent
+  session re-changes, and that change retires the exit it replaces.
+- Each OS's client fills the **saved target** as its **session count**: the
+  workflows map `TUXLER_POOL_TARGET` and `TUXLER_POOL_SESSIONS` from the same
+  dispatched number, so a saved five is five sessions and `liveExitLimit: 5`.
+- The gate requires `min(target, liveExitLimit)` ready exits — five at the
+  default five — and waits one handshake per requested exit (`60 s × 5 =
+  300 s`).
+- A Click's acquire waits **45 s**. A resting pool serves it at once; the wait
+  covers a pool that is still filling or reconnecting.
+- A **parent** exit (the one a child session tunnels through) is held, reported
+  and never leased. A five-exit pool holds five ready exits but can hand out
+  four at a time; the fifth is the control path for the other four.
 
 ## The switch
 
-There is exactly one switch, and it is a repository **variable**, not a secret
-and not a dispatch input:
+There is exactly one switch, and it is a repository **variable**, not a secret:
 
 | Where | Name | Value that turns it on |
 | --- | --- | --- |
 | GitHub → Settings → Secrets and variables → Actions → **Variables** | `TUXLER_ENABLED` | the exact string `true` |
 
 Anything else is off. An unset variable is an empty string; `false`, `0`, `yes`
-and `TRUE` are either off (`false`) or a refusal (`yes`, `TRUE`). The workflow
-maps it with `vars.TUXLER_ENABLED`, and `browser-pool-gate.mjs` refuses to gate a
-pooled run unless the value is exactly `true`. It is deliberately not a
-`workflow_dispatch` input: a dispatch cannot turn spending on.
+and `TRUE` are either off (`false`) or a refusal (`yes`, `TRUE`). The click
+segment's workflow maps it with `vars.TUXLER_ENABLED`, and `browser-pool-gate.mjs`
+refuses to gate a pooled run unless the value is exactly `true`.
+
+The pool-only workflow cannot read a repository variable for the console, so
+**Start exits** carries the switch as its `enabled` dispatch input, and the run's
+first step goes red when that input is not exactly `true`. That is a check, not a
+second switch: a pool-only run is only ever dispatched by Start, and Start refuses
+first when the switch is `false` or unset-and-not-`true`.
 
 Two repository **secrets** carry the account:
 
@@ -62,15 +72,51 @@ click step, not written to the pool report, and the report's redaction pass
 scrubs them from every string it writes. `TUXLER_CONTROL_URL` is fixed in the
 workflow at `http://127.0.0.1:41000`; it is not an operator setting.
 
-Two **sizes** reach the client without a secret and without touching the code:
+Two **sizes** reach the client without a secret and without touching the code,
+and the dispatch sets both from the saved target:
 
 | Where | Name | Meaning |
 | --- | --- | --- |
-| `/email` → Tuxler exits → Pool target | `proxy_pool_target` | Exits to fill to, 3–8. The dispatch carries the saved value as the `poolTarget` input, the workflow maps it to `TUXLER_POOL_TARGET`, and the CLI refuses a value outside 3–8 rather than clamping. |
+| `/email` → Tuxler exits → Pool target | `proxy_pool_target` | Exits to fill to, 3–8 — and, since one session holds one exit, the **session count**. The dispatch carries the saved value as the `poolTarget` input; the workflow maps it to `TUXLER_POOL_TARGET` (fill size) and `TUXLER_POOL_SESSIONS` (session budget), and the CLI refuses a value outside 3–8 rather than clamping. |
 | GitHub → Variables | `TUXLER_POOL_DEPTH` | How many child buckets deep the refill tree may grow, 0–3, default 3 (`0` = no children). An empty variable is the default three. |
 
 Both are read when the client **starts**: changing the pool target does not
-resize a client that is already running, it resizes the next Segment.
+resize a client that is already running, it resizes the next Segment. The
+console's **effective limit** is `min(saved target, liveExitLimit)`, and with
+these two variables both numbers are the saved target — five means five, with no
+UI change.
+
+### Start and Stop: the pool is operated explicitly
+
+The **Tuxler exits** card has two controls beside the pool header:
+
+| Control | What it does |
+| --- | --- |
+| **Start exits** | Clears the hold for all three OSes, then dispatches `.github/workflows/tuxler-pool.yml` once per OS with the saved target and a **30-minute hold** (5–120 minutes by a hand dispatch). No click run, no Playwright, no target: the run starts the client, holds the exits and posts a health report every minute. |
+| **Stop exits** | Cancels every pool run by its display title (`Tuxler pool (<os>)`) on all three OSes, then writes the hold (`stopped_oses`) for all three. A run that has not confirmed its cancel inside the ceiling is reported as **Cancelling** — a success that is still shutting down, never "Stopped". |
+
+The hold is the property that makes Stop stick. While an OS is on hold the
+ticker will not dispatch it, however old its clicks are. **Start** is the only
+thing that clears the hold (and an explicit dispatch of that OS). A pool that was
+stopped therefore stays stopped across scheduler ticks, and a crashed runner
+reads as *stale*, not *stopped*, because the hold is a decision rather than an
+absence of evidence.
+
+Start refuses before it changes anything when the pool switch is `false`, when
+`GITHUB_BURST_TOKEN` or `EMAIL_CLICK_REPORT_SECRET` is missing, or when the saved
+target cannot be read — a silent no-op is not a possible outcome. Stop's three
+cancels are bounded and issued together, so one Stop fits inside a single
+request; a system that fails to cancel is named while the hold is still written,
+because a stopped pool the scheduler can resurrect is the one state that must not
+exist.
+
+While a hold runs, watch the card rather than the workflow alone: each OS gets
+its own live/stale state and a health report every minute, and the header's
+`ready` is counted against the **effective limit** (the saved target, capped by
+what the pool reports holding), so at a saved five it reads `of 5 exits ready`.
+A partial Start names the OSes it reached and the ones it did not. This is
+separate from the GitHub card's **Restart**, which cancels a *click* segment and
+dispatches a replacement; Start and Stop never click.
 
 ### What "on" changes
 
@@ -79,19 +125,22 @@ With `TUXLER_ENABLED=true`, a dispatched Segment runs these steps in order:
 1. **Start the exit pool** — `node --import tsx scripts/tuxler-proxy.mts`,
    backgrounded, its PID in `tuxler-client.pid` and its output in
    `tuxler-client.log`. The client logs in from the two secrets and fills a pool
-   of **one** US exit (one change; the relay keeps one live exit per session).
-2. **Wait for the exit pool** — `browser-pool-gate.mjs` polls
-   `GET /health` every two seconds for up to **180 seconds** and requires
-   `min(3, liveExitLimit)` ready US exits — one with the current client. If they do not arrive, the step fails. A failed
-   step skips the click step, so the Segment writes **zero click rows** and the
-   artifact says why.
+   of the saved target as **sessions**: five sessions, one live exit each, one
+   change each. Five exits cost five changes in that OS's root bucket.
+2. **Wait for the exit pool** — `browser-pool-gate.mjs` polls `GET /health`
+   every two seconds for up to **one handshake per requested exit** (300 s at
+   five) and requires `min(target, liveExitLimit)` ready US exits — five at the
+   default five. If they do not arrive, the step fails. A failed step skips the
+   click step, so the Segment writes **zero click rows** and the artifact says
+   why.
 3. **Click every target** — each Click asks `GET /acquire?waitMs=45000` for an
-   exit (`POOL_ACQUIRE_WAIT_MS`; a good release retires the exit and spends a
-   change on its replacement, so an acquire usually waits for a whole rotation),
-   opens its browser context through that exit's loopback SOCKS port, and
-   releases it as `good` or `failed`. A Click that gets no exit in 45 seconds
-   is stored with `status: null` and the pool's reason; no browser context is
-   opened for it.
+   exit, opens its browser context through that exit's loopback SOCKS port, and
+   releases it as `good` or `failed`. A **good release spends no change**: the
+   exit returns to ready exactly as it was, so a warm five-exit pool serves
+   repeated Clicks at no quota cost. Only a dead exit (second failed release) or
+   a silent session re-changes, and that one change replaces it. A Click that
+   gets no exit in 45 seconds is stored with `status: null` and the pool's
+   reason; no browser context is opened for it.
 4. **Final pool report** — one read of `/health` after the clicks, merged into
    the same `pool-report.json` (`always()`; it never changes the run's verdict).
 5. **Send the pool report** — POSTs `pool-report.json` to the app with the
@@ -122,15 +171,21 @@ Two exclusivity rules are enforced before Chrome starts:
 - [ ] The three `BROWSER_PROXY_*` secrets empty. A pooled run refuses them.
 - [ ] `/email` unlocked; the GitHub card enabled; at least one active target;
       the **Tuxler exits** card readable.
-- [ ] The account has enough changes for **one** pool build: five on the free
-      tier, against the bucket line on the card.
+- [ ] The account has enough changes for **one** pool build **per OS**: five
+      exits are five sessions, so a start spends five changes in that OS's root
+      bucket. The free tier is **ten changes per bucket** and there is one bucket
+      per OS, so a five-exit start spends half of that bucket. Quota is per
+      bucket, not per account — three OSes is three buckets, roughly fifteen
+      changes in total.
 - [ ] One OS only for the first check (Ubuntu). Each OS is a separate runner
       with its own egress IP and therefore its own root bucket; three at once is
       three pool builds, not one.
 - [ ] The operator's live-check budget is understood. The pool build spends
-      five changes. Clicking spends none. Refills and deaths spend the rest.
-      When the root bucket is spent, a child bucket opens and spending continues
-      under a fresh allowance — stop the run if you are enforcing a cap.
+      **one change per exit** (five at the default). Clicking spends **none** on
+      a good release — the exit goes back to ready without a `CHANGE_IP`. Only a
+      dead exit or a silent session spends another change. When the root bucket
+      is spent, a child bucket opens and spending continues under a fresh
+      allowance — stop the run if you are enforcing a cap.
 
 ## The first live Segment
 
@@ -160,8 +215,9 @@ The durable record is the `browser-pool-report-<os>` artifact:
 
 | Field | Meaning |
 | --- | --- |
-| `enabled`, `minReady` | the run was pooled, and the gate required three exits |
-| `gate.ok` | whether the pool reached three ready US exits before any Click |
+| `enabled`, `minReady` | the run was pooled, and the gate required `min(target, liveExitLimit)` exits — five at the default five |
+| `liveExitLimit` | the pool's own ceiling: its **session count**. Five means five sessions, one live exit each |
+| `gate.ok` | whether the pool reached the required ready US exits before any Click |
 | `gate.reason`, `gate.detail` | the refusal, when it failed |
 | `gate.attempts`, `gate.waitedMs`, `gate.checkedAt` | how long the gate waited and when it last read |
 | `gate.ready` | ready exits at the gate |
@@ -236,7 +292,7 @@ a click row, in the gate/artifact, on the card, or in the client's own
 | Click row, `/acquire`, artifact | `quota-spent` | The bucket has nothing left, and the tree is at its depth. | Churn spent the root and every child; a 12 h Segment outlived its budget; or the account hit its tier. | Read `resetAt` on the card and wait for the reset, or raise the tier. Inspect `refills`/`reconnects` — a high churn rate is the real fault, not the quota. |
 | Click row, `/acquire`, artifact | `relay-silent` | The relay stopped answering for 20 seconds. | A burst of changes, a relay incident, or a dropped socket. | The client closes and reconnects through the same parent (up to three in a row) and reports `reconnects`. If it hard-parks, restart the Segment. `--ban-check` separates a relay problem from a runner-address problem. |
 | Click row, `/acquire`, artifact | `not-ready` | The client is starting, closed, or has no live session. | The gate was read too early, the client crashed, or the login never settled. | Read `gate.clientLog` in the artifact. Check the two secrets and the client's first lines. Rerun the Segment; do not click without a ready exit. |
-| Click row only | `exit-unavailable` | The exit died between acquire and the page, or a `rotate` pass lost its one exit. | Exit death, a closed listener, or a context that could not be opened through it. | The release is marked failed; the second strike kills the exit and the pool replaces it. The next Click takes another exit. Investigate if it repeats every pass. |
+| Click row only | `exit-unavailable` | The exit died between acquire and the page, or a `rotate` pass lost the exit it held for its target list. | Exit death, a closed listener, or a context that could not be opened through it. | The release is marked failed; the second strike kills the exit and the pool replaces it. The next Click takes another exit. Investigate if it repeats every pass. |
 | Click row only | `bad-exit` | The control port answered 200 with something that is not a US loopback SOCKS lease. | A client bug, or a second thing listening on the control port. | The row is stored and the Click is a miss. Stop and inspect the client; never accept the offered lease. |
 | Client `lastError` / `no-us-exit` detail | `name-lookup-failed` | The address's ASN resolved, but its AS name did not answer, so the address cannot be shown to be a consumer ISP. | A DNS failure at Team Cymru, or an ASN with no name record. | Fail closed is the rule: the exit is refused, not assumed residential. Retry; if it persists for one ASN, that ASN is unusable. |
 
@@ -290,7 +346,7 @@ the usual one) and restart the Segment; a restart resumes refilling.
 
 | Where | Reason | Meaning | Next action |
 | --- | --- | --- | --- |
-| Artifact `gate` | `short-of-exits` | Fewer than three exits after 180 s; the pool may still be filling. | Retry. Check `--pool-scan` for actual US supply. Do not lower the gate. |
+| Artifact `gate` | `short-of-exits` | Fewer than the required exits (the run's target, capped by the pool's limit) after one handshake per exit — 300 s at five; the pool may still be filling. | Retry. Check `--pool-scan` for actual US supply. Do not lower the gate. |
 | Artifact `gate` | `no-us-exit` | The client offered something that was not a US loopback lease. | This is a client bug or a mistyped control address; stop and inspect `gate.exits`. Never accept the offered exit. |
 | Artifact `gate` | `control-unreachable` | Nothing answered on `127.0.0.1:41000`. | `gate.clientLog` is the only witness. Missing secrets, a login failure, or a crash. Fix and rerun. |
 | Artifact `gate` | `bad-control-url` | `TUXLER_CONTROL_URL` is malformed. | Workflow/configuration mistake. The address is fixed; restore it, do not bypass. |
@@ -300,7 +356,7 @@ the usual one) and restart the Segment; a restart resumes refilling.
 
 | Card status | Meaning | Next action |
 | --- | --- | --- |
-| **Client down** | No control address, unreachable, or the relay session is `starting`/stopped. | The card only reads; it cannot start a client. Start the Segment (the workflow starts one), or fix the client host. |
+| **Client down** | No control address, unreachable, or the relay session is `starting`/stopped. | The card only reads; it cannot start a client. Start the exits (the pool-only workflow starts one), or fix the client host. |
 | **Short of exits** | A live client below the target (5). A refill starts below three. | Wait for the refill while supply allows. If it persists, check US supply with `--pool-scan`; the ceiling is supply, not the target. |
 | **Out of quota** | Every bucket's remaining changes are zero, or the last failure was `quota-spent`. Ready exits keep serving; the pool cannot replace them. | Wait for `resetAt` or raise the tier. Do not restart in a loop — a restart does not create quota. |
 | **Stale report** | No live client answered and the newest Segment push is more than three hours old. | Treat the counts as that run's history; open its artifact or dispatch a new Segment. |
@@ -366,24 +422,29 @@ through a ready exit, which the relay meters against that exit's address.
 
 | Constant | Value | What it does |
 | --- | --- | --- |
-| `POOL_TARGET` | 5 | ready exits the pool fills to |
+| `POOL_LIVE_EXITS` | 1 | the per-**session** ceiling: a second `CHANGE_IP` in one session kills the first exit |
+| `POOL_SESSIONS` | 1 default, 5 dispatched | the session budget — one live exit each. The CLI sets it from `TUXLER_POOL_SESSIONS`, which both workflows map from the saved target |
+| `POOL_TARGET` | 5 | ready exits the pool fills to, capped by the session count |
 | `POOL_REFILL_BELOW` | 3 | a refill starts below this many ready exits |
-| `POOL_MAX` | 8 | hard ceiling, leased exits included |
+| `POOL_MAX` | 8 | hard ceiling, leased exits included, capped by the session count |
 | `POOL_PACE_BURST` | 5 | changes one session sends before a cooldown or switch |
 | `POOL_PACE_COOLDOWN_MS` | 20 s | the pause after that burst |
 | `POOL_DEPTH` | 3 | how many child levels the budget may grow |
-| `POOL_ACQUIRE_WAIT_MS` | 45 s | a Click's bounded wait, one rotation |
+| `POOL_ACQUIRE_WAIT_MS` | 45 s | a Click's bounded wait for a resting or filling pool |
 
-The arithmetic for the current free tier:
+The arithmetic for the current free tier — quota is **per bucket**, and there is
+one bucket per OS:
 
-- A fresh pool spends **1** change to build its one exit, leaving **9** in the
-  root bucket.
-- Each Click spends **1**: the release retires the exit and its replacement costs
-  a change, so a four-Click Segment spends about five of the ten.
-- The sixth needed replacement cannot come from the root. The client opens a
-  **child bucket** through a ready exit; the relay sees that exit's address and
-  meters a fresh ten. That is the point at which the second bucket is needed,
-  and it is automatic.
+- A fresh five-exit pool spends **5** changes: one per session, one exit each.
+  On a free bucket of ten that leaves **5**, before the first click.
+- A **good release spends 0**. The exit returns to ready unchanged, so a warm
+  pool serves a Segment's clicks at no quota cost. Only a dead exit (second
+  failed release) or a silent session spends the next change, and that change
+  replaces the exit it retires.
+- When the root bucket is spent, the client opens a **child bucket** through a
+  ready exit; the relay sees that exit's address and meters a fresh ten. That is
+  automatic, and it is why a five-exit pool does not need a second account for a
+  normal Segment.
 - Depth 3 allows the tree to keep doing this. The theoretical change budget is
   `B + B² + B³`: **1,110** on the free tier (10 + 100 + 1,000) and **1,010,100**
   on premium. The pool's eight-exit ceiling and the actual US supply bound how

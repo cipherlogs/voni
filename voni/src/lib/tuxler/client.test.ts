@@ -165,6 +165,56 @@ test("the control port hands out one exit per Click and takes it back", async ()
   }
 });
 
+test("five sessions are five ready exits, and health carries five as the limit", async () => {
+  // The runner's saved target is the session count (ADR-0016). Five exits are
+  // five sessions of one live exit each; a single-session client of the same
+  // target reports one. This is the health half of that switch: the console
+  // reads `liveExitLimit` from here, so five must arrive with no UI change.
+  const relay = await FakeRelay.start({
+    tunnelHosts: { "server1.ipsharkk.com": "forward" },
+  });
+  const client = await startTuxlerClient({
+    email: EMAIL,
+    password: PASSWORD,
+    resolveEndpoint: relay.resolve,
+    health: { port: 0 },
+    pool: {
+      target: 5,
+      sessions: 5,
+      depth: 3,
+      retryDelayMs: 100,
+      lookup: async () => CONSUMER,
+    },
+  });
+  try {
+    const live = await waitForHealth(client, (seen) => seen.pool.length === 5, 20_000);
+    assert.equal(live.ready, true);
+    assert.equal(live.liveExitLimit, 5, "the session count is the live-exit limit");
+    assert.equal(
+      new Set(live.pool.map((exit) => exit.exitId)).size,
+      5,
+      "five exits, no duplicate port",
+    );
+    const exits = client.pool()?.snapshot().exits ?? [];
+    assert.equal(
+      new Set(exits.map((exit) => exit.socksUrl)).size,
+      5,
+      "each exit answers on a loopback SOCKS port of its own",
+    );
+    assert.equal(relay.stats().changeRequests, 5, "one change per session, five for five");
+
+    const body = (await (await fetch(`${client.url}/health`)).json()) as {
+      liveExitLimit: number;
+      pool: unknown[];
+    };
+    assert.equal(body.liveExitLimit, 5, "the HTTP health carries the same limit");
+    assert.equal(body.pool.length, 5);
+  } finally {
+    await client.close();
+    await relay.close();
+  }
+});
+
 test("a missing credential fails the health state without opening a socket", async () => {
   const relay = await FakeRelay.start({});
   const client = await startTuxlerClient({

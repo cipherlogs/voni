@@ -79,6 +79,11 @@ jobs:
       # it instead of its own default, and refuses a value outside 3-8 rather
       # than clamping: the card's number is the live lever.
       TUXLER_POOL_TARGET: ${{ inputs.poolTarget }}
+      # The same saved target is the pool's session count: one session owns one
+      # live exit, so five exits are five sessions, not five ports on one
+      # (ADR-0016). Without this the pool reports `liveExitLimit: 1` and the
+      # console's effective limit stays one however large the saved target is.
+      TUXLER_POOL_SESSIONS: ${{ inputs.poolTarget }}
       # How many child buckets deep the refill tree may grow (0 = none). Not a
       # dispatch input: a repository variable, so an operator can turn the
       # refill budget down without changing anything a dispatch carries. An

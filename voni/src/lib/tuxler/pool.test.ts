@@ -171,7 +171,11 @@ function unreachable(port: number): Promise<boolean> {
   });
 }
 
-test("the pool holds one live exit even when the console asked for five", async () => {
+test("at the default one session the pool holds one live exit even when the console asked for five", async () => {
+  // The default-1 switch: one session owns one live exit. The five-session
+  // behaviour is asserted separately ("five sessions hold five ready exits, and
+  // each answers through its own port"), so "one" here is the switch's value,
+  // not a loosened promise.
   await withRelay({ changes: distinctChanges() }, async (relay) => {
     const session = await connect(relay);
     const pool = makePool(relay, session);
@@ -182,7 +186,7 @@ test("the pool holds one live exit even when the console asked for five", async 
       assert.equal(relay.stats().changeRequests, 1, "one live exit costs one change");
       assert.equal(snapshot.total, 1, "the pool never holds a second exit");
       assert.equal(snapshot.liveExitLimit, 1, "the cap is reported, not silently obeyed");
-      assert.equal(snapshot.target, 1, "the requested five is capped to the live limit");
+      assert.equal(snapshot.target, 1, "the requested five is capped to the session count");
       assert.equal(snapshot.max, 1);
       assert.equal(snapshot.refillBelow, 1);
 
