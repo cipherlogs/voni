@@ -60,6 +60,10 @@ jobs:
     env:
       # The dispatched inputs, under the names the runner reads.
       TUXLER_POOL_TARGET: ${{ inputs.target }}
+      # The same target is the pool's session count: one session owns one live
+      # exit, so five exits are five sessions, not five ports on one
+      # (ADR-0016). Without it a hold reports `liveExitLimit: 1`.
+      TUXLER_POOL_SESSIONS: ${{ inputs.target }}
       TUXLER_POOL_HOLD_MINUTES: ${{ inputs.holdMinutes }}
       # The switch is a dispatch input, not a repository variable: the console
       # cannot read a variable, so Start must be honoured or fail with a name.

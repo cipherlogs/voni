@@ -92,7 +92,10 @@ test("a depth outside zero to three is refused, and zero is allowed", () => {
 });
 
 test("a configured pool is capped to one live exit, and the cap is reported", () => {
-  const config = poolConfigFromEnv({ [POOL_TARGET_ENV]: "7", [POOL_DEPTH_ENV]: "0" });
+  // The same target the five-session case below uses, with the switch at its
+  // default: one session, so five asked is one held. Flipping only
+  // `TUXLER_POOL_SESSIONS` changes exactly these numbers.
+  const config = poolConfigFromEnv({ [POOL_TARGET_ENV]: "5", [POOL_DEPTH_ENV]: "0" });
   const pool = createExitPool({
     session: inertSession(),
     relayHost: "server1.ipsharkk.com",
@@ -100,7 +103,7 @@ test("a configured pool is capped to one live exit, and the cap is reported", ()
   });
 
   const snapshot = pool.snapshot();
-  assert.equal(snapshot.target, 1, "the configured seven is capped to the one live exit");
+  assert.equal(snapshot.target, 1, "the configured five is capped to the one live exit");
   assert.equal(snapshot.liveExitLimit, 1, "the cap is reported, not silently obeyed");
   assert.equal(snapshot.depth, 0, "depth zero means no child buckets");
 });

@@ -30,6 +30,7 @@ import {
   type PoolSnapshot,
 } from "./pool";
 import { buildHealth, bucketId } from "./health";
+import { poolConfigFromEnv } from "./config";
 import type { AsnRecord } from "./validate";
 
 const EMAIL = "operator@example.test";
@@ -496,13 +497,22 @@ test("a reset restores the exhausted root bucket without a restart", async () =>
 });
 
 test("five sessions hold five ready exits, and each answers through its own port", async () => {
+  // Driven by the variables the runner dispatches, not by literal options: the
+  // workflow maps the saved target to `TUXLER_POOL_TARGET` *and* to
+  // `TUXLER_POOL_SESSIONS` (ticket 23), so this is the pool-only run's own
+  // configuration. Five exits are five sessions of one live exit each.
+  const runner = poolConfigFromEnv({
+    TUXLER_POOL_TARGET: "5",
+    TUXLER_POOL_SESSIONS: "5",
+    TUXLER_POOL_DEPTH: "3",
+  });
   await withRelay({ changes: distinctChanges(14), tunnelHosts: TUNNELS }, async (relay) => {
     const session = await connect(relay);
     const links: BucketLink[] = [];
     const pool = makePool(relay, session, {
-      target: 5,
-      sessions: 5,
-      depth: POOL_DEPTH,
+      target: runner.target,
+      sessions: runner.sessions,
+      depth: runner.depth,
       openSession: childSessions(relay, links),
     });
     try {

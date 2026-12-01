@@ -119,7 +119,7 @@ test("one ASN spelling, shared by the proxy card and the click table", () => {
   assert.equal(asnLabel(""), null);
 });
 
-test("a saved pool target is validated, then capped to the live exit limit", () => {
+test("a saved pool target is bounded by the pool's session count, at one and at five", () => {
   const saved = resolveProxySettings({ proxyCountry: "US", proxyPoolTarget: 8 });
   const session = {
     snapshot: () => ({
@@ -131,8 +131,9 @@ test("a saved pool target is validated, then capped to the live exit limit", () 
     },
   };
   // The pool is the only thing that fills exits; constructing it with the saved
-  // value is what "the setting reaches the client" means. Tuxler keeps one live
-  // exit, so the saved eight is capped and the cap is reported.
+  // value is what "the setting reaches the client" means. At the default one
+  // session, Tuxler's one-live-exit law caps the saved eight and the cap is
+  // reported — today's behaviour, unchanged.
   const pool = createExitPool({
     session: session as never,
     relayHost: "server1.ipsharkk.com",
@@ -147,6 +148,24 @@ test("a saved pool target is validated, then capped to the live exit limit", () 
     target: resolveProxySettings({ proxyPoolTarget: 3 }).poolTarget,
   });
   assert.equal(smaller.snapshot().target, 1);
+
+  // The same saved value at the session count the runner now dispatches: five
+  // exits are five sessions, so the pool reports five and holds five.
+  for (const target of [5, 8]) {
+    const five = createExitPool({
+      session: session as never,
+      relayHost: "server1.ipsharkk.com",
+      target,
+      sessions: 5,
+      depth: 0,
+    });
+    assert.equal(five.snapshot().liveExitLimit, 5, `${target}: the session count is the limit`);
+    assert.equal(
+      five.snapshot().target,
+      target === 8 ? 5 : target,
+      `${target}: the target is bounded by the sessions, not by one`,
+    );
+  }
 });
 
 test("the action gates first, refuses a non-US country and a bad target before writing", () => {
