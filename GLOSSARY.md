@@ -55,3 +55,33 @@ definitions on first write (per the voni-perf-sanitize spec).
 - **Segment**: at most 20,000 seconds (about 5.6 hours) of a window that one
   GitHub job runs. A 12 h or 24 h window is chained segments, each started when
   the previous one's clicks stop.
+
+- **Exit**: one live Tuxler egress — the relay's `ip:port`, served to a browser
+  on its own loopback SOCKS port (`socks5h://127.0.0.1:<port>`). Only a US exit
+  is ever pooled. A click acquires one as a lease and names it on its row; the
+  exit is retired or killed on release, never cached.
+- **Pool**: the set of exits a client holds. The console's *pool target* is the
+  size the operator asked for; the pool's *effective* size is that request
+  capped by `liveExitLimit`, which one session's measured ceiling sets. The
+  configured number and the effective one are reported separately, never
+  silently reconciled.
+- **Session**: one Tuxler login that owns exactly one live exit. A newer
+  `CHANGE_IP_COUNTRY_CITY` kills the older exit's tunnel port, so a session
+  serves one exit and nothing else: a pool of N exits is N sessions, not one
+  session with N changes. A session is the unit of change budget, pace and
+  reconnect.
+- **Release**: returning a leased exit as `good` or `failed` (`POST /release`).
+  A good release retires the exit it served and spends one change on its
+  replacement, because that port is dead the moment the change is sent; a
+  failed release is a strike, and the second strike kills the exit.
+- **Pace**: the configured versus measured click rate. *Configured* is the
+  schedule's commanded clicks/day; *measured* is what `affiliate_clicks`
+  actually records in the last hour, scaled to a day, failures included. The
+  ceiling is the fastest the settings can reach, and a target past it is said
+  so, not clamped in silence.
+- **Hold** (the pool's): an operating system explicitly stopped from the
+  console — nothing may dispatch it until Start clears it, and a scheduler tick
+  does not count as Start. Stored per OS in `email_sources.stopped_oses`, so it
+  is not a disable (the whole source is off) and not a crash (nothing said so).
+  _Avoid_: pause, disable, stopped — and never this **Hold**; the voice-call
+  **Hold** in `CONTEXT.md` is the unrelated paused state of a demo call.
