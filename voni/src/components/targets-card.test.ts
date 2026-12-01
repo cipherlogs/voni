@@ -16,6 +16,26 @@ const page = readFileSync(
   new URL("../app/email/page.tsx", import.meta.url),
   "utf8",
 );
+const panel = readFileSync(
+  new URL("./affiliate-control-panel.tsx", import.meta.url),
+  "utf8",
+);
+
+/**
+ * Ticket 16: the list is rendered once, and the one-off click ticks from it.
+ *
+ * The Grafana card used to render its own checkbox list of the same targets
+ * (`oneOffTargets`), so the operator chose targets twice and two lists could
+ * disagree about what a click would visit. There is now one list: each row
+ * carries the checkbox, associated with the one-off form by id, and the panel
+ * submits it.
+ */
+function oneOffPicker(): string {
+  const start = card.indexOf("function TargetRow(");
+  const end = card.indexOf("function PauseAllControl(");
+  assert.ok(start > 0 && end > start, "the row is a top-level function");
+  return card.slice(start, end);
+}
 
 test("the card takes the actions as props and imports only their state types", () => {
   assert.match(card, /from "@\/lib\/email\/target-state"/);
@@ -127,8 +147,8 @@ test("Pause all is beside the aggregate line and posts to its own action", () =>
   assert.match(card, /Pause all/);
   assert.match(
     card,
-    /It leaves the target\s+list alone[\s\S]*?queued GitHub segment keeps running/,
-    "the copy says what Pause all does not do",
+    /pauses the enabled targets and every continuous source[\s\S]*?queued GitHub segment keeps running/,
+    "the copy says what Pause all now does, and what it still leaves alone",
   );
   assert.match(
     page,
@@ -136,6 +156,73 @@ test("Pause all is beside the aggregate line and posts to its own action", () =>
     "the page imports the action",
   );
   assert.match(page, /pauseAll=\{pauseAllSources\}/);
+});
+
+test("Pause all names the targets it paused as its own outcome", () => {
+  // One act, three parts. The target list is no longer left alone, and its
+  // outcome is a sentence of its own: a silent Grafana or a refused target
+  // write must not be able to hide behind the other's success.
+  assert.match(card, /function targetsLine\(/);
+  assert.match(card, /state\.targets/);
+  assert.match(card, /could not be paused/);
+  assert.match(card, /all targets paused/);
+  assert.match(card, /already paused/);
+  assert.match(
+    card,
+    /state\.grafana[\s\S]*?state\.github[\s\S]*?state\.targets/,
+    "the toast lists each of the three outcomes",
+  );
+});
+
+test("the target list is the only place a one-off target is chosen", () => {
+  const ids = readFileSync(
+    new URL("../lib/email/one-off-form.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(ids, /export const ONE_OFF_CLICK_FORM_ID = "email-one-off-click";/);
+  assert.match(
+    card,
+    /import \{ ONE_OFF_CLICK_FORM_ID \} from "@\/lib\/email\/one-off-form"/,
+    "the one form id is shared, not copied as a string",
+  );
+
+  const row = oneOffPicker();
+  assert.match(
+    row,
+    /form=\{ONE_OFF_CLICK_FORM_ID\}/,
+    "the checkbox belongs to the one-off form in the Grafana card",
+  );
+  assert.match(row, /name="target"/, "it submits the field the action reads");
+  assert.match(row, /value=\{target\.id\}/);
+  assert.match(
+    row,
+    /target\.enabled \?[\s\S]{0,400}?name="target"/,
+    "a paused row has no tick to submit: the action would refuse it",
+  );
+  assert.equal(
+    card.split('name="target"').length - 1,
+    1,
+    "one list, one checkbox per row",
+  );
+
+  // And no second list anywhere else: the panel's old picker is gone.
+  assert.doesNotMatch(panel, /oneOffTargets|OneOffTargetView/);
+  assert.doesNotMatch(panel, /name="target"/);
+  assert.doesNotMatch(page, /oneOffTargets/);
+  assert.match(
+    panel,
+    /id=\{ONE_OFF_CLICK_FORM_ID\}/,
+    "the form the row's checkbox names exists",
+  );
+
+  // The list must stay in the DOM while folded: it is that form's fields, and
+  // an unmounted row would submit nothing from a card the operator never
+  // opened.
+  assert.match(
+    card,
+    /<CollapsibleContent keepMounted>/,
+    "folding the Targets card does not empty the one-off selection",
+  );
 });
 
 test("each affected source has its own pending line", () => {
@@ -184,7 +271,7 @@ test("per-source outcomes keep their sentences, in the toast", () => {
   assert.match(card, /was already paused/);
   assert.match(card, /could not be paused/);
   assert.match(card, /could not be disabled/);
-  assert.match(card, /successTitle: "Paused every source"/);
+  assert.match(card, /successTitle: "Paused all targets and sources"/);
   assert.match(card, /details\.join\(" "\)/, "both lines ride in one toast");
   assert.doesNotMatch(
     card,

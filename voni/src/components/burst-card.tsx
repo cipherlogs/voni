@@ -67,19 +67,33 @@ const BURST_SUCCESS_DEFAULT =
   "The workflow is queued. It appears on the run page once GitHub starts it.";
 
 /**
- * The VU-hours share of the month, as a thin bar. The generated Progress
- * primitive owns the fill geometry, so no inline style is needed here.
+ * The VU-hours share of the month, as a labelled bar. The generated Progress
+ * primitive owns the fill geometry, so no inline style is needed here; the
+ * track is taller than its 4 px default because a 4 px rule under a sentence
+ * read as a stray underline, not as a budget. The caption states the figure, so
+ * a small fill is never the only way to read it.
  */
 function BudgetBar({ vuHours }: { vuHours: number }) {
   const used = Number(vuHours.toFixed(2));
   return (
-    <Progress
-      value={vuHours}
-      max={FREE_VU_HOURS}
-      aria-label={`VU-hours used: ${used} of ${FREE_VU_HOURS}`}
-      className="grid"
-      data-testid="email-burst-budget-bar"
-    />
+    <div className="grid gap-1.5" data-testid="email-burst-budget">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <span className="text-muted-foreground font-mono text-xs">
+          VU-hours used this run
+        </span>
+        <span className="text-muted-foreground font-mono text-xs tabular-nums">
+          {used} of {FREE_VU_HOURS}
+        </span>
+      </div>
+      <Progress
+        value={vuHours}
+        max={FREE_VU_HOURS}
+        aria-label={`VU-hours used: ${used} of ${FREE_VU_HOURS}`}
+        trackClassName="h-2"
+        className="grid"
+        data-testid="email-burst-budget-bar"
+      />
+    </div>
   );
 }
 

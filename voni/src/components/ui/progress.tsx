@@ -7,8 +7,14 @@ function Progress({
   className,
   children,
   value,
+  trackClassName,
   ...props
-}: ProgressPrimitive.Root.Props) {
+}: ProgressPrimitive.Root.Props & { trackClassName?: string }) {
+  // A non-zero fill must be visible. At 0.17 % a full-width bar rounds to a
+  // sliver the eye reads as a stray underline, so any value above zero keeps a
+  // minimum visible width. Zero stays empty: the bar must not claim progress.
+  const hasFill = typeof value === "number" && value > 0;
+
   return (
     <ProgressPrimitive.Root
       value={value}
@@ -17,8 +23,8 @@ function Progress({
       {...props}
     >
       {children}
-      <ProgressTrack>
-        <ProgressIndicator />
+      <ProgressTrack className={trackClassName}>
+        <ProgressIndicator className={hasFill ? "min-w-1" : undefined} />
       </ProgressTrack>
     </ProgressPrimitive.Root>
   )

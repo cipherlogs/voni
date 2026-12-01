@@ -154,7 +154,7 @@ export function PaceCard({
               </span>
             </p>
             <p className="text-muted-foreground text-xs">
-              {osCount} runner{osCount === 1 ? "" : "s"} x {targetCount} target
+              {osCount} runner{osCount === 1 ? "" : "s"} × {targetCount} target
               {targetCount === 1 ? "" : "s"}, each run paying{" "}
               {RUNNER_STARTUP_SECONDS}s of startup for at most{" "}
               {CLICKS_PER_SEGMENT_BUDGET} clicks.

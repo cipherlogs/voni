@@ -257,10 +257,12 @@ export function LivePanel({ initial }: LivePanelProps) {
                   className="grid gap-1 rounded-lg border px-3 py-3"
                   data-testid={`email-live-window-${minutes}`}
                 >
-                  <dt className="text-muted-foreground font-mono text-xs">
+                  {/* The label names the count below it, so it carries the
+                      separator rather than sitting 1 px above the number. */}
+                  <dt className="text-muted-foreground border-b pb-1.5 font-mono text-xs">
                     {label}
                   </dt>
-                  <dd className="grid gap-0.5">
+                  <dd className="grid gap-0.5 pt-0.5">
                     <span className="text-2xl font-semibold tabular-nums">
                       {window?.total ?? 0}
                     </span>

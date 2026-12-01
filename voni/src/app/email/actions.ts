@@ -74,6 +74,7 @@ import {
   activeTargetUrls,
   addAffiliateTarget,
   listAffiliateTargets,
+  pauseEveryAffiliateTarget,
   removeAffiliateTarget,
   setAffiliateTargetEnabled,
 } from "@/lib/email/targets";
@@ -561,6 +562,16 @@ async function uploadRebuiltCheck(change: {
   targets: readonly string[];
   selection: TargetSelection;
 }): Promise<string | null> {
+  // The script refuses zero targets. Saying that in the console's own words is
+  // better than echoing a validation error at an operator who just emptied the
+  // list: the check is already paused, and this tells them what to do next.
+  if (change.targets.length === 0) {
+    return (
+      "There is no active target, so the check has nothing to click. Add one " +
+      "in the Targets card above, then save this again."
+    );
+  }
+
   const reportSecret = await secret("EMAIL_CLICK_REPORT_SECRET");
   if (!reportSecret) {
     return (
@@ -598,6 +609,11 @@ async function uploadRebuiltCheck(change: {
 async function pushTargetsToCheck(
   targets: readonly string[],
 ): Promise<string | null> {
+  // An empty list cannot be uploaded — the script refuses zero targets — and
+  // leaving the old script in place would keep clicking a URL the operator
+  // deleted. With nothing to click, "off" is the only honest state.
+  if (targets.length === 0) return switchCheckOff();
+
   const id = resolveCheckId(await secret("EMAIL_CLICK_CHECK_ID"));
   const current = await getCheck(id);
   if (!current.ok) return describeSyntheticFailure(current);
@@ -611,6 +627,18 @@ async function pushTargetsToCheck(
   });
 }
 
+/** Switch the check off when it has no target left. Already off is a no-op. */
+async function switchCheckOff(): Promise<string | null> {
+  const id = resolveCheckId(await secret("EMAIL_CLICK_CHECK_ID"));
+  const current = await getCheck(id);
+  if (!current.ok) return describeSyntheticFailure(current);
+  if (!current.data.enabled) return null;
+
+  const updated = await updateCheck(id, { enabled: false });
+  if (!updated.ok) return describeSyntheticFailure(updated);
+  return null;
+}
+
 /**
  * Apply one target change to both sides.
  *
@@ -618,6 +646,10 @@ async function pushTargetsToCheck(
  * and if the row write fails afterwards the previous list is pushed back, so
  * the probes never keep clicking a URL the table no longer has. `saveVolume`
  * has the same order because it only changes the count.
+ *
+ * An empty list is a change like any other: the push switches the check off
+ * (nothing to click), so a failed row write after it switches the check back on
+ * with the previous list rather than leaving an unasked-for pause behind.
  */
 async function applyTargetChange(
   change: { previous: readonly string[]; next: readonly string[] },
@@ -635,6 +667,9 @@ async function applyTargetChange(
   if (result.ok) return { ok: true };
 
   const rollback = await pushTargetsToCheck(change.previous);
+  if (change.next.length === 0 && change.previous.length > 0) {
+    await switchCheckOn();
+  }
   return {
     ok: false,
     error:
@@ -645,10 +680,16 @@ async function applyTargetChange(
   };
 }
 
-/** One refusal for both pause and remove, so the rule reads the same twice. */
-const NO_ACTIVE_TARGETS =
-  "That would leave no active target, so the check would click nothing. " +
-  "Add another target, or keep this one active.";
+/** Best effort: undo the pause an empty-list push left behind after a failed write. */
+async function switchCheckOn(): Promise<void> {
+  try {
+    const id = resolveCheckId(await secret("EMAIL_CLICK_CHECK_ID"));
+    await updateCheck(id, { enabled: true });
+  } catch {
+    // The refusal this runs after already tells the operator the check may
+    // differ; a second thrown error would replace that sentence with nothing.
+  }
+}
 
 /**
  * Add a target from the panel. The canonical URL is the row's identity, so
@@ -731,7 +772,6 @@ export async function toggleTarget(
   const next = targets
     .filter((target) => (target.id === id ? enabled : target.enabled))
     .map((target) => target.url);
-  if (next.length === 0) return { ok: false, error: NO_ACTIVE_TARGETS };
 
   const change = await applyTargetChange({ previous, next }, () =>
     setAffiliateTargetEnabled(id, enabled),
@@ -742,15 +782,21 @@ export async function toggleTarget(
   return {
     ok: true,
     message:
-      `${enabled ? "Resumed" : "Paused"} ${targetHost(row.url)}. The check now ` +
-      `draws from ${next.length} active target${next.length === 1 ? "" : "s"}.`,
+      `${enabled ? "Resumed" : "Paused"} ${targetHost(row.url)}. ` +
+      (next.length === 0
+        ? "No target is active now, so the check has nothing to click and is paused."
+        : `The check now draws from ${next.length} active target${next.length === 1 ? "" : "s"}.`),
   };
 }
 
 /**
- * Remove one target for good. Its click history stays: `affiliate_clicks` keeps
- * the URL each visit actually used, so removing a target never rewrites what
- * was sent.
+ * Remove one target for good, including the last one.
+ *
+ * Its click history stays: `affiliate_clicks` keeps the URL each visit actually
+ * used, so recorded clicks keep the URL they landed on and removing a target
+ * never rewrites what was sent. An empty list is the operator's choice — the
+ * read no longer reseeds it, and the check is switched off below because there
+ * is nothing left to click.
  */
 export async function removeTarget(
   _previous: TargetState,
@@ -773,7 +819,6 @@ export async function removeTarget(
   const next = remaining
     .filter((target) => target.enabled)
     .map((target) => target.url);
-  if (next.length === 0) return { ok: false, error: NO_ACTIVE_TARGETS };
 
   const change = await applyTargetChange({ previous, next }, () =>
     removeAffiliateTarget(id),
@@ -784,8 +829,10 @@ export async function removeTarget(
   return {
     ok: true,
     message:
-      `Removed ${targetHost(row.url)}. ${next.length} target` +
-      `${next.length === 1 ? "" : "s"} remain active.`,
+      `Removed ${targetHost(row.url)}. ` +
+      (next.length === 0
+        ? "No target is left, so the check has nothing to click and is paused."
+        : `${next.length} target${next.length === 1 ? "" : "s"} remain active.`),
   };
 }
 
@@ -1455,30 +1502,33 @@ export async function startPool(
 }
 
 /**
- * Pause all: the console's one act that stops every continuous source.
+ * Pause all: the console's one act that stops everything sending clicks.
  *
- * It is deliberately two writes rather than one transaction: Grafana's check
- * lives in Grafana and GitHub's state lives in our table, so there is no
- * transaction that could span them. The honest shape is therefore per-source
- * outcomes — one failing must not be reported as success, and must not stop the
- * other write from being attempted, because an operator asking to stop
- * everything is worse off with one source still clicking.
+ * It is deliberately separate writes rather than one transaction: Grafana's
+ * check lives in Grafana, GitHub's state and the target list live in our table,
+ * so there is no transaction that could span them. The honest shape is
+ * therefore per-part outcomes — one failing must not be reported as success,
+ * and must not stop the other writes from being attempted, because an operator
+ * asking to stop everything is worse off with one source still clicking.
  *
- * What it deliberately does not touch: the target list (a pause is not a
- * delete), Burst (on demand, nothing to pause), and a GitHub segment that is
- * already queued or running (GitHub owns that job; this action never asks it to
- * cancel, so a window in flight finishes its segment).
+ * "Pause all" now means all: the enabled targets are paused in the same act.
+ * That is what makes the button's promise true — pausing the sources but not
+ * the list was a pause that undid itself on the next resume.
+ *
+ * What it deliberately does not touch: a queued or running GitHub segment
+ * (GitHub owns that job; this action never asks it to cancel, so a window in
+ * flight finishes its segment), and Burst (on demand, nothing to pause).
  */
 
-/** One source's outcome. `changed` separates "did the write" from "already off". */
+/** One part's outcome. `changed` separates "did the write" from "already off". */
 export type PauseOutcome =
   | { ok: true; changed: boolean }
   | { ok: false; error: string };
 
 /**
- * The result the card renders. `grafana`/`github` are present only when the
- * action actually attempted them: a locked refusal claims no outcome it did
- * not earn.
+ * The result the card renders. `grafana`/`github`/`targets` are present only
+ * when the action actually attempted them: a locked refusal claims no outcome
+ * it did not earn.
  */
 export type PauseAllState = {
   ok: boolean;
@@ -1486,13 +1536,16 @@ export type PauseAllState = {
   error?: string;
   grafana?: PauseOutcome;
   github?: PauseOutcome;
+  targets?: PauseOutcome;
 };
 
-/** Fixed sentences for the two ways a helper can throw instead of answering. */
+/** Fixed sentences for the ways a helper can throw instead of answering. */
 const GRAFANA_UNREACHABLE =
   "Grafana's check could not be reached, so it was not paused.";
 const GITHUB_UNWRITTEN =
   "The GitHub source state could not be saved, so it was not paused.";
+const TARGETS_UNWRITTEN =
+  "The target list could not be saved, so the targets were not paused.";
 
 /** Pause Grafana's check, reading it first so an already-paused check is not a write. */
 async function pauseGrafanaSource(): Promise<PauseOutcome> {
@@ -1522,6 +1575,27 @@ async function disableGithubSource(): Promise<PauseOutcome> {
   return { ok: true, changed: true };
 }
 
+/**
+ * Pause every enabled target in one write.
+ *
+ * It does not push a script: Grafana's check is paused in the same act, and an
+ * empty active list has nothing a script could click. The row write is all this
+ * part owns, which is why its outcome can be reported apart from Grafana's.
+ */
+async function pauseEveryTarget(): Promise<PauseOutcome> {
+  const targets = await listAffiliateTargets();
+  const active = targets.filter((target) => target.enabled);
+  if (active.length === 0) return { ok: true, changed: false };
+
+  const changed = await pauseEveryAffiliateTarget();
+  if (changed === 0) {
+    // The row was paused between the read and the write. Not a failure, and not
+    // a change this action made.
+    return { ok: true, changed: false };
+  }
+  return { ok: true, changed: true };
+}
+
 export async function pauseAllSources(
   _previous: PauseAllState,
   _formData: FormData,
@@ -1532,25 +1606,30 @@ export async function pauseAllSources(
   void _formData;
   if (!(await requirePageUnlock())) return { ok: false, error: LOCKED.error };
 
-  // Both helpers start together and each settles into its own outcome. A
-  // Grafana outage therefore cannot stop the GitHub disable, and neither throw
-  // can reject the whole action.
-  const [grafana, github] = await Promise.all([
+  // All three helpers start together and each settles into its own outcome. A
+  // Grafana outage therefore cannot stop the GitHub disable or the target
+  // pause, and no throw can reject the whole action.
+  const [grafana, github, targets] = await Promise.all([
     pauseGrafanaSource().catch(
       (): PauseOutcome => ({ ok: false, error: GRAFANA_UNREACHABLE }),
     ),
     disableGithubSource().catch(
       (): PauseOutcome => ({ ok: false, error: GITHUB_UNWRITTEN }),
     ),
+    pauseEveryTarget().catch(
+      (): PauseOutcome => ({ ok: false, error: TARGETS_UNWRITTEN }),
+    ),
   ]);
 
   const changed =
-    (grafana.ok && grafana.changed) || (github.ok && github.changed);
+    (grafana.ok && grafana.changed) ||
+    (github.ok && github.changed) ||
+    (targets.ok && targets.changed);
   // A failed write revalidated nothing, so the page keeps showing the source
   // that is still running rather than a stale "paused" it did not achieve.
   if (changed) revalidatePath("/email");
 
-  if (!grafana.ok || !github.ok) {
+  if (!grafana.ok || !github.ok || !targets.ok) {
     const failures: string[] = [];
     if (!grafana.ok) {
       failures.push(`Grafana's check was not paused: ${grafana.error}`);
@@ -1558,23 +1637,28 @@ export async function pauseAllSources(
     if (!github.ok) {
       failures.push(`The GitHub source was not disabled: ${github.error}`);
     }
+    if (!targets.ok) {
+      failures.push(`The target list was not paused: ${targets.error}`);
+    }
     return {
       ok: false,
       error:
         failures.join(" ") +
-        " Nothing else moved: no target was changed and no queued GitHub segment was cancelled.",
+        " Nothing else moved: no queued GitHub segment was cancelled.",
       grafana,
       github,
+      targets,
     };
   }
 
   return {
     ok: true,
     message:
-      "Paused every continuous source: Grafana's check is paused and the GitHub " +
-      "source is disabled. The target list is unchanged, and a GitHub segment " +
-      "already queued keeps running to the end of its window.",
+      "Paused every continuous source and the target list: Grafana's check is " +
+      "paused, the GitHub source is disabled and every target is paused. A " +
+      "GitHub segment already queued keeps running to the end of its window.",
     grafana,
     github,
+    targets,
   };
 }

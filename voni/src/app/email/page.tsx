@@ -412,9 +412,9 @@ async function EmailControlData({
     failures: [{ producer: GITHUB_SOURCE_PRODUCER, rows: live.failures }],
   });
 
-  // The two consumers that need URLs rather than a count — the one-off picker
-  // and the runner summary — read the same active rows. The count itself is
-  // `state.targets.activeCount`; nothing here recounts it.
+  // The runner summary reads the active rows; the count itself is
+  // `state.targets.activeCount`, and the one-off click's targets are ticked in
+  // the Targets card, so nothing here builds a second list.
   const activeRows = state.targets.rows.filter((target) => target.enabled);
   const hasOlderClicks = clicks.length > PAGE_CLICK_LIMIT;
   const githubSummary = summariseRunnerClicks(
@@ -498,10 +498,6 @@ async function EmailControlData({
           check={checkResult.ok ? toCheckView(checkResult.data, rotation) : null}
           checkError={checkResult.ok ? null : checkResult.message}
           probes={probesResult.ok ? toProbeViews(probesResult.data) : []}
-          oneOffTargets={activeRows.map((target) => ({
-            id: target.id,
-            url: target.url,
-          }))}
           stats={{
             total: stats.total,
             byStatus: stats.byStatus,
