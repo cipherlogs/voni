@@ -3,10 +3,11 @@
  * The pool gate: the step between a dispatched Segment and its first Click.
  *
  * The runner has no direct fallback while the pool is on. This is the refusal:
- * it reads the client's loopback `/health`, waits a bounded three minutes for at
- * least three ready US exits, and exits non-zero — before any browser exists —
- * when they do not arrive. A failed step skips the click step, so a gate that
- * fails produces zero click rows and one artifact that says why.
+ * it reads the client's loopback `/health`, waits one handshake per exit the run
+ * asked the pool for — three minutes for a target of three, five for five, never
+ * more than the client says it can hold — and exits non-zero, before any browser
+ * exists, when they do not arrive. A failed step skips the click step, so a gate
+ * that fails produces zero click rows and one artifact that says why.
  *
  * It also writes `pool-report.json`: the exits and their cities and ASNs, the
  * refills and reconnects the pool spent, and the failure when there was one.
@@ -36,21 +37,83 @@ import { parseControlUrl } from "./browser-exit-pool.mjs";
 import { isEntryPoint } from "./entry-point.mjs";
 
 /**
- * How many ready exits a Click wants in hand. It is a wish, not a requirement:
- * the relay gives a session exactly one live exit (a newer change kills the older
- * port — see `docs/agents/tuxler-exit-protocol.md`), so the client reports
- * `liveExitLimit` and the gate can only require what the protocol can deliver.
+ * The exit count a gate falls back to when the run names no target. Both
+ * workflows pass `TUXLER_POOL_TARGET`, so this only covers a hand-run; three is
+ * the count the gate asked for before it read the target, and keeping it means a
+ * local invocation is no looser than it used to be.
  */
-export const POOL_GATE_MIN_READY = 3;
+export const POOL_GATE_FALLBACK_TARGET = 3;
 
-/** The ready count this health report can actually reach. */
-function requiredReady(record) {
-  const declared = Number(record?.liveExitLimit ?? record?.pool?.liveExitLimit);
-  if (!Number.isFinite(declared) || declared < 1) return POOL_GATE_MIN_READY;
-  return Math.min(POOL_GATE_MIN_READY, Math.floor(declared));
+/** The variable the run uses to say how many exits it asked the pool for. */
+const POOL_GATE_TARGET_ENV = "TUXLER_POOL_TARGET";
+
+/**
+ * One handshake's worth of wait: a refill plus the relay's change reply. The
+ * gate's deadline is one of these per requested exit, so a five-exit pool gets
+ * five handshakes rather than the three a fixed bound allowed — five logins and
+ * five changes do not fit in three minutes.
+ */
+export const POOL_GATE_HANDSHAKE_MS = 60_000;
+
+/** The wait a gate for `required` exits may spend: one handshake each. */
+export function gateTimeoutMs(required) {
+  const handshakes = Number.isFinite(required) && required >= 1 ? Math.floor(required) : 1;
+  return POOL_GATE_HANDSHAKE_MS * handshakes;
 }
-/** Three minutes: a refill plus a handshake, twice over, and no longer. */
-export const POOL_GATE_TIMEOUT_MS = 180_000;
+
+/**
+ * The exits the run asked the pool for, from its own environment. A blank,
+ * missing or unreadable value is the fallback: the client refuses to start on a
+ * target it cannot read, so the gate never has to guess at a real pool's size.
+ *
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function requestedTarget(env = process.env) {
+  const raw = typeof env[POOL_GATE_TARGET_ENV] === "string" ? env[POOL_GATE_TARGET_ENV].trim() : "";
+  if (!/^\d+$/.test(raw)) return POOL_GATE_FALLBACK_TARGET;
+  const target = Number(raw);
+  return target >= 1 ? target : POOL_GATE_FALLBACK_TARGET;
+}
+
+/** The ceiling the client says it holds, or `null` when it did not say. */
+function declaredLiveExitLimit(record) {
+  const declared = Number(record?.liveExitLimit ?? record?.pool?.liveExitLimit);
+  if (!Number.isFinite(declared) || declared < 1) return null;
+  return Math.floor(declared);
+}
+
+/**
+ * The ready exits this gate requires: `min(requested target, liveExitLimit)`.
+ *
+ * The run's target is the count the console asked the pool for, so a five-exit
+ * run needs five ready exits before a Click proceeds — not a fixed three. The
+ * client's `liveExitLimit` is the number of exits it can actually hold (its
+ * session count), so it wins when it is smaller: a single-session client cannot
+ * produce five, and a gate that kept asking would fail a healthy pool forever.
+ *
+ * The count is over the exits the pool reports ready, and a healthy five-exit
+ * pool reports five of which one is a **parent** — the root exit its four child
+ * sessions dial through. A parent answers through its port but is never leased,
+ * so the pool can hand out four of those five. Requiring the same number of
+ * *leasable* exits would ask for one more than the pool can ever give; a pool
+ * that reached its target always holds at least one leasable exit, so the count
+ * still guarantees a Click can take one.
+ *
+ * @param {unknown} record a `/health` body
+ * @param {number} [target] the requested size; defaults to the run's variable
+ */
+export function requiredReady(record, target = requestedTarget()) {
+  const asked =
+    Number.isFinite(target) && target >= 1 ? Math.floor(target) : POOL_GATE_FALLBACK_TARGET;
+  const limit = declaredLiveExitLimit(record);
+  return Math.max(1, Math.min(asked, limit ?? asked));
+}
+
+/**
+ * The bound a run that names no target gets — the same three minutes as before,
+ * for a hand-run of the gate. A real run's bound is `gateTimeoutMs(target)`.
+ */
+export const POOL_GATE_TIMEOUT_MS = gateTimeoutMs(POOL_GATE_FALLBACK_TARGET);
 /** A poll is cheap; a tight loop against the client is not. */
 export const POOL_GATE_POLL_MS = 2_000;
 /** One health read may not outlive the gate it is trying to pass. */
@@ -217,15 +280,20 @@ function observed(health) {
 /**
  * The verdict on one health report. `retryable` is the difference between "a
  * refill may still arrive" and "waiting changes nothing", so the wait neither
- * gives up on a filling pool nor spends three minutes on a missing credential.
+ * gives up on a filling pool nor spends ten minutes on a missing credential.
  *
  * @param {unknown} health the `/health` body, or null when nothing answered
+ * @param {number} [target] the exits the run asked for
  * @returns {{ ok: boolean, reason: string | null, detail: string | null,
- *   retryable: boolean, ready: number, exits: Array<Record<string, string | null>>,
+ *   retryable: boolean, required: number, liveExitLimit: number | null,
+ *   ready: number, exits: Array<Record<string, string | null>>,
  *   refills: number, reconnects: number, lastError: Record<string, unknown> | null }}
  */
-export function evaluatePoolGate(health) {
+export function evaluatePoolGate(health, target = requestedTarget()) {
   const seen = observed(health);
+  const required = requiredReady(health, target);
+  const liveExitLimit = declaredLiveExitLimit(health);
+  const sizes = { required, liveExitLimit };
   const record = asRecord(health);
   if (record === null) {
     return {
@@ -233,6 +301,7 @@ export function evaluatePoolGate(health) {
       reason: "control-unreachable",
       detail: "no health report was read",
       retryable: true,
+      ...sizes,
       ...seen,
     };
   }
@@ -244,13 +313,13 @@ export function evaluatePoolGate(health) {
       reason: "no-us-exit",
       detail: `${seen.exits.length - usable.length} of ${seen.exits.length} offered exits are not a US loopback lease; a Click never substitutes one`,
       retryable: false,
+      ...sizes,
       ...seen,
     };
   }
 
-  const required = requiredReady(record);
   if (usable.length >= required) {
-    return { ok: true, reason: null, detail: null, retryable: false, ...seen };
+    return { ok: true, reason: null, detail: null, retryable: false, ...sizes, ...seen };
   }
 
   // A refusal is only terminal when the pool says so. `relay-silent` is what the
@@ -273,6 +342,7 @@ export function evaluatePoolGate(health) {
       reason: named,
       detail: text(failure.message) ?? `the client reported ${named}`,
       retryable: false,
+      ...sizes,
       ...seen,
     };
   }
@@ -282,6 +352,7 @@ export function evaluatePoolGate(health) {
       reason: "client-not-ready",
       detail: "the client's session failed and no exit can arrive",
       retryable: false,
+      ...sizes,
       ...seen,
     };
   }
@@ -291,6 +362,7 @@ export function evaluatePoolGate(health) {
       reason: "quota-spent",
       detail: "every bucket the account can spend from is spent",
       retryable: false,
+      ...sizes,
       ...seen,
     };
   }
@@ -300,6 +372,7 @@ export function evaluatePoolGate(health) {
     reason: "short-of-exits",
     detail: `only ${usable.length} of ${required} exits are ready`,
     retryable: true,
+    ...sizes,
     ...seen,
   };
 }
@@ -333,12 +406,15 @@ async function readHealthOnce({
 }
 
 /**
- * Poll `/health` until the pool can serve three Clicks, or the bound expires.
- * The returned verdict is the last one seen, so a timeout names the reason it
- * kept failing rather than only that it ran out of time.
+ * Poll `/health` until the pool can serve the exits the run asked for, or the
+ * bound expires. The bound is one handshake per requested exit, so a five-exit
+ * target is not failed at a three-exit deadline. The returned verdict is the last
+ * one seen, so a timeout names the reason it kept failing rather than only that
+ * it ran out of time.
  *
  * @param {object} options
  * @param {string} options.controlUrl
+ * @param {number} [options.target] the exits the run asked for
  * @param {number} [options.timeoutMs]
  * @param {number} [options.pollMs]
  * @param {number} [options.readTimeoutMs]
@@ -348,7 +424,8 @@ async function readHealthOnce({
  */
 export async function waitForPoolGate({
   controlUrl,
-  timeoutMs = POOL_GATE_TIMEOUT_MS,
+  target = requestedTarget(),
+  timeoutMs = gateTimeoutMs(target),
   pollMs = POOL_GATE_POLL_MS,
   readTimeoutMs = POOL_GATE_READ_TIMEOUT_MS,
   fetcher = fetch,
@@ -357,7 +434,7 @@ export async function waitForPoolGate({
 }) {
   const startedAt = now();
   let attempts = 0;
-  let verdict = evaluatePoolGate(null);
+  let verdict = evaluatePoolGate(null, target);
 
   for (;;) {
     attempts += 1;
@@ -371,7 +448,7 @@ export async function waitForPoolGate({
             detail: read.error,
             retryable: true,
           }
-        : evaluatePoolGate(read.health);
+        : evaluatePoolGate(read.health, target);
 
     const waitedMs = now() - startedAt;
     if (verdict.ok || !verdict.retryable || waitedMs >= timeoutMs) {
@@ -390,14 +467,23 @@ export async function waitForPoolGate({
  * The artifact the run keeps. The gate half is the verdict a reader needs
  * first; the final half is the churn the segment saw, added after the clicks.
  *
+ * `minReady` is the count the gate required (the run's target, capped by the
+ * client's limit) and `liveExitLimit` is that limit. Both ride in the artifact
+ * because a required count alone cannot tell "five exits" from "five asked for,
+ * one possible".
+ *
  * @param {{ gate: Record<string, any>, minReady?: number,
  *   env?: Record<string, string | undefined> }} options
  * @returns {Record<string, any>}
  */
-export function buildPoolReport({ gate, minReady = POOL_GATE_MIN_READY, env = process.env }) {
+export function buildPoolReport({ gate, minReady = POOL_GATE_FALLBACK_TARGET, env = process.env }) {
+  const required = typeof gate.required === "number" ? gate.required : minReady;
+  const liveExitLimit =
+    typeof gate.liveExitLimit === "number" ? gate.liveExitLimit : null;
   const report = {
     enabled: true,
-    minReady,
+    minReady: required,
+    liveExitLimit,
     gate: {
       ok: gate.ok === true,
       reason: typeof gate.reason === "string" ? gate.reason : null,
@@ -405,6 +491,7 @@ export function buildPoolReport({ gate, minReady = POOL_GATE_MIN_READY, env = pr
       attempts: typeof gate.attempts === "number" ? gate.attempts : 1,
       waitedMs: typeof gate.waitedMs === "number" ? gate.waitedMs : 0,
       checkedAt: typeof gate.checkedAt === "string" ? gate.checkedAt : new Date().toISOString(),
+      required,
       ready: typeof gate.ready === "number" ? gate.ready : 0,
       exits: Array.isArray(gate.exits) ? gate.exits : [],
       refills: typeof gate.refills === "number" ? gate.refills : 0,
@@ -580,14 +667,15 @@ async function main(argv) {
 
   // Every failed gate carries the client's own log tail: the reason the port
   // never opened, or the one it opened and then ran short of exits on.
-  const gate = attachClientLog(await waitForPoolGate({ controlUrl: control.url }));
+  const target = requestedTarget(env);
+  const gate = attachClientLog(await waitForPoolGate({ controlUrl: control.url, target }));
   const report = buildPoolReport({ gate, env });
   writePoolReport(path, report);
 
   if (gate.ok) {
     console.log(
-      `browser-pool-gate: ${gate.ready} ready exit(s) after ${gate.waitedMs} ms, ` +
-        `${report.gate.refills} refill(s); the segment may click`,
+      `browser-pool-gate: ${gate.ready} of ${gate.required} required exit(s) after ` +
+        `${gate.waitedMs} ms, ${report.gate.refills} refill(s); the segment may click`,
     );
     return 0;
   }
