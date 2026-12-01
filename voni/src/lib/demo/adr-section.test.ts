@@ -85,3 +85,43 @@ test("ADR-0012 cites the trace and cost evidence by producer", () => {
   assert.match(record, /cost\.priced/, "names the priced row");
   assert.match(record, /check:real-legs/, "names the key-gated proof (ticket 22)");
 });
+
+/**
+ * The pool's Start/Stop record is the standing answer to "why did the pool
+ * come back after I stopped it?", so the index must list it and the two
+ * properties a future implementer could quietly undo — the hold lives on the
+ * source row, and a stopped pool stays stopped — must stay stated.
+ */
+test("the ADR index lists the explicit pool start/stop record", () => {
+  const index = readRecord("README.md");
+  assert.match(
+    index,
+    /0017-the-pool-is-started-and-stopped-explicitly\.md/,
+    "the index points at the Start/Stop ADR",
+  );
+
+  const links = [...index.matchAll(/\]\((\d{4}-[^)\s]+\.md)\)/g)].map((match) => match[1]);
+  assert.ok(links.length > 0, "the index has a table of records");
+  for (const link of links) {
+    assert.doesNotThrow(() => readRecord(link), `the index link ${link} resolves`);
+  }
+});
+
+test("ADR-0017 holds a stopped pool stopped, on the source row", () => {
+  const record = readRecord("0017-the-pool-is-started-and-stopped-explicitly.md");
+  assert.match(record, /Start dispatches a pool-only run\s+per operating system/i, "Start is stated");
+  assert.match(
+    record,
+    /Stop cancels those runs and writes a per-system\s+hold/i,
+    "Stop and its hold are stated",
+  );
+  assert.match(record, /a stopped pool stays stopped/i, "the hold is durable");
+  assert.match(record, /stopped_oses/, "the hold column is named");
+  assert.match(record, /separate (?:stop )?table/i, "the separate table is named");
+  assert.match(record, /rejected/i, "and rejected");
+  assert.match(
+    record,
+    /join[^.]*hot (?:scheduling )?path/i,
+    "for its reason: a join on the hot scheduling path",
+  );
+});
