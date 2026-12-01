@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useMemo } from "react";
-import { Network, Square } from "lucide-react";
+import { Network, Play, Square } from "lucide-react";
 import { LoadingButton } from "@/components/loading-button";
 import { useActionToast } from "@/components/action-feedback";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -87,6 +87,11 @@ export type ProxyCardProps = {
    * held", the state every row starts in.
    */
   stoppedOses: readonly RunnerOs[];
+  /** Queue one pool-only run per system and clear every hold. */
+  startPool: (
+    previous: PoolControlState,
+    formData: FormData,
+  ) => Promise<PoolControlState>;
   /** Cancel every system's pool run and hold them. */
   stopPool: (
     previous: PoolControlState,
@@ -119,13 +124,18 @@ function bucketName(depth: number | undefined): string {
 const INITIAL_POOL: PoolControlState = { ok: false };
 
 /**
- * A refusal no retry inside the request can fix — the page grant is gone, or a
- * blocking failure with no per-system outcome to explain it. Those are the only
- * results that get an inline Alert beside the control; everything else is the
- * toast, which is `/email`'s one action-result surface.
+ * A refusal no retry inside the request can fix — the switch is off, a
+ * credential is unset, the page grant is gone. Those are the only results that
+ * get an inline Alert beside the control; everything else is the toast, which
+ * is `/email`'s one action-result surface.
  */
 function isBlockingRefusal(state: PoolControlState): boolean {
-  return typeof state.error === "string" && (state.systems?.length ?? 0) === 0;
+  return (
+    typeof state.error === "string" &&
+    (state.systems?.length ?? 0) === 0 &&
+    (state.dispatched?.length ?? 0) === 0 &&
+    (state.failed?.length ?? 0) === 0
+  );
 }
 
 /**
@@ -196,6 +206,58 @@ function PoolSystemRows({
 }
 
 /**
+ * Start: one pool-only run per runner, no click, and every hold cleared.
+ *
+ * Its `useActionState` lives here rather than on the card so Start and Stop
+ * keep separate pending flags — pressing one must not make the other look busy —
+ * and so each returns into its own result rows.
+ */
+function StartExitsControl({ startPool }: { startPool: ProxyCardProps["startPool"] }) {
+  const [state, formAction, starting] = useActionState(startPool, INITIAL_POOL);
+  const blocking = usePoolToast(state, {
+    error: "Could not start the exits",
+    success: "Exits started",
+    warning: "Partly started",
+  });
+
+  return (
+    <div className="grid gap-2" data-testid="email-proxy-start">
+      <form action={formAction}>
+        <div className="flex flex-wrap items-center gap-3">
+          <LoadingButton
+            type="submit"
+            variant="outline"
+            size="sm"
+            pending={starting}
+            pendingText="Starting…"
+            icon={<Play />}
+            data-testid="email-proxy-start-button"
+          >
+            Start exits
+          </LoadingButton>
+          <p className="text-muted-foreground text-xs">
+            Holds exits on all three runners for 30 minutes, sends no clicks, and
+            clears a previous stop.
+          </p>
+        </div>
+      </form>
+      {blocking ? (
+        <Alert variant="destructive" data-testid="email-proxy-start-error">
+          <AlertTitle>Start was refused</AlertTitle>
+          <AlertDescription>{state.error}</AlertDescription>
+        </Alert>
+      ) : null}
+      <PoolSystemRows
+        testId="email-proxy-start"
+        pending={starting}
+        pendingText="Starting…"
+        systems={state.systems}
+      />
+    </div>
+  );
+}
+
+/**
  * Stop: cancel every system's pool run, then hold all three.
  *
  * A run that has not confirmed is shown as **cancelling** — never as stopped —
@@ -252,6 +314,7 @@ export function ProxyCard({
   now,
   action,
   stoppedOses,
+  startPool,
   stopPool,
 }: ProxyCardProps) {
   const [state, formAction, saving] = useActionState(action, INITIAL);
@@ -401,7 +464,8 @@ export function ProxyCard({
             </Alert>
 
             <section className="grid gap-3 border-t pt-4">
-              <h3 className="text-sm font-medium">Stop the exits</h3>
+              <h3 className="text-sm font-medium">Start and stop the exits</h3>
+              <StartExitsControl startPool={startPool} />
               <StopExitsControl stopPool={stopPool} />
             </section>
 

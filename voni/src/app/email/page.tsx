@@ -31,6 +31,7 @@ import {
   saveProxy,
   saveRotation,
   setGithubSourceEnabled,
+  startPool,
   stopPool,
   toggleTarget,
 } from "@/app/email/actions";
@@ -497,10 +498,11 @@ async function EmailControlData({
         health={proxyHealth}
         now={now}
         action={saveProxy}
-        // Ticket 08: the header reads the hold the row carries, so a stopped
+        // Ticket 08/09: the header reads the hold the row carries, so a stopped
         // pool reads Stopped instead of Live-then-Stale. The GitHub source owns
         // the pool's runs today; an absent row is "nothing is held".
         stoppedOses={githubConfig?.stoppedOses ?? []}
+        startPool={startPool}
         stopPool={stopPool}
       />
       <section className="grid gap-6" aria-labelledby="email-sources-heading">

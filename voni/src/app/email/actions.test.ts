@@ -1612,27 +1612,61 @@ test("restart is inline and bounded, with no job row", () => {
   );
 });
 
-// --- Stop: the pool is held explicitly (ADR-0017) ---
+// --- Start / Stop: the pool is operated explicitly (ADR-0017) ---
 
-test("Stop gates inside its body before it reaches GitHub", () => {
-  const body = fnBody("stopPool");
-  assert.match(
-    body,
-    /if \(!\(await requirePageUnlock\(\)\)\) return \{ ok: false, error: LOCKED\.error \};/,
+test("Start and Stop gate inside their bodies before they reach GitHub", () => {
+  for (const name of ["startPool", "stopPool"]) {
+    const body = fnBody(name);
+    assert.match(
+      body,
+      /if \(!\(await requirePageUnlock\(\)\)\) return \{ ok: false, error: LOCKED\.error \};/,
+      `${name} refuses without the page grant`,
+    );
+  }
+
+  const stop = fnBody("stopPool");
+  assert.ok(
+    stop.indexOf("requirePageUnlock()") < stop.indexOf("stopPoolRuns()"),
     "a locked request never asks GitHub to cancel anything",
   );
+
+  const start = fnBody("startPool");
   assert.ok(
-    body.indexOf("requirePageUnlock()") < body.indexOf("stopPoolRuns()"),
-    "authorisation happens before the cancel",
+    start.indexOf("requirePageUnlock()") < start.indexOf("dispatchPoolHold("),
+    "a locked request never dispatches a run",
+  );
+  assert.ok(
+    start.indexOf("requirePageUnlock()") < start.indexOf("secret("),
+    "a locked request reads no credential and learns nothing about the deployment",
   );
 });
 
-test("Stop delegates to the tested sequence, with the real dependencies", () => {
+test("Stop and Start delegate to the tested sequence, with the real dependencies", () => {
   const stop = fnBody("stopPool");
   assert.match(stop, /runPoolStop\(\{/);
   assert.match(stop, /stopRuns: \(\) => stopPoolRuns\(\)/, "the three cancels stay in one call");
   assert.match(stop, /store: poolHoldStore/, "the hold goes through the source row");
+
+  const start = fnBody("startPool");
+  assert.match(start, /runPoolStart\(\{/);
+  assert.match(
+    start,
+    /readSwitch: \(\) => secret\(POOL_SWITCH_ENV\)/,
+    "the switch is the Worker's own variable, read on the server",
+  );
+  assert.match(start, /readSecret: \(name\) => secret\(name\)/);
+  assert.match(
+    start,
+    /readPoolTarget: async \(\) => \(await readProxySettings\(\)\)\.poolTarget/,
+    "the run carries the saved proxy_pool_target, not a form value",
+  );
+  assert.match(start, /dispatchHold: \(input\) => dispatchPoolHold\(input\)/);
+  assert.match(
+    start,
+    /recordDispatch: \(at\) => recordSourceDispatch\(GITHUB_SOURCE_PRODUCER, at\)/,
+  );
   assert.doesNotMatch(stop, /formData\.get/, "Stop reads no field: it acts on all three systems");
+  assert.doesNotMatch(start, /formData\.get/, "Start reads no field: it acts on all three systems");
 });
 
 test("the hold is written through the one source-config boundary", () => {
@@ -1646,13 +1680,13 @@ test("the hold is written through the one source-config boundary", () => {
     /import \{[\s\S]*?saveSourceHolds,[\s\S]*?\} from "@\/lib\/email\/source-config";/,
   );
   assert.doesNotMatch(
-    fnBody("stopPool"),
+    fnBody("stopPool") + fnBody("startPool"),
     /await db\b|insertJob|createJob|jobId|enqueue/,
-    "one bounded call, no job row and no direct database access",
+    "one bounded call each, no job row and no direct database access",
   );
 });
 
-test("Stop revalidates only when the row actually moved", () => {
+test("both controls revalidate only when the row actually moved", () => {
   const stop = fnBody("stopPool");
   assert.match(
     stop,
@@ -1660,16 +1694,41 @@ test("Stop revalidates only when the row actually moved", () => {
     "a written hold is a row change, even when a cancel did not confirm",
   );
   assert.equal((stop.match(/revalidatePath\("\/email"\)/g) ?? []).length, 1);
+
+  const start = fnBody("startPool");
+  assert.match(
+    start,
+    /if \(result\.dispatched\.length > 0\) revalidatePath\("\/email"\);/,
+    "a refusal dispatches nothing, so nothing re-renders",
+  );
+  assert.equal((start.match(/revalidatePath\("\/email"\)/g) ?? []).length, 1);
+});
+
+test("an explicit dispatch of one system clears that system's hold", () => {
+  const body = fnBody("dispatchGithubNow");
+  assert.match(
+    body,
+    /if \(config\.stoppedOses\.includes\(os as RunnerOs\)\) \{\s*await saveSourceHolds\(\s*GITHUB_SOURCE_PRODUCER,\s*config\.stoppedOses\.filter\(\(held\) => held !== os\),\s*\);\s*\}/,
+    "the operator's dispatch answers the stop for that runner, and only that one",
+  );
+  assert.ok(
+    body.indexOf("saveSourceHolds(") < body.indexOf("recordSourceDispatch("),
+    "the hold is cleared before the dispatch is recorded",
+  );
+  assert.ok(
+    body.indexOf('result.mode === "manual"') < body.indexOf("saveSourceHolds("),
+    "a manual fallback queued nothing, so it leaves the hold alone",
+  );
 });
 
 test("the pool result is typed per system, so no component re-derives a sentence", () => {
   assert.match(
     source,
-    /export type PoolControlState = \{[\s\S]*?systems\?: PoolSystemOutcome\[\];[\s\S]*?held\?: PoolStopResult\["held"\];/,
+    /export type PoolControlState = \{[\s\S]*?systems\?: PoolSystemOutcome\[\];[\s\S]*?held\?: PoolStopResult\["held"\];[\s\S]*?dispatched\?: PoolStartResult\["dispatched"\];[\s\S]*?failed\?: PoolStartResult\["failed"\];/,
     "the module's per-system outcome is carried through untouched",
   );
   assert.doesNotMatch(
-    fnBody("stopPool"),
+    fnBody("stopPool") + fnBody("startPool"),
     /systems: \[|label: "/,
     "the action composes no per-system word of its own",
   );

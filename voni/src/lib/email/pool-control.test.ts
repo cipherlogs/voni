@@ -1,12 +1,13 @@
 /**
- * Stop, driven through its injected cancel and store dependencies.
+ * The two operator actions that start and stop the exits, driven through their
+ * injected dispatch, cancel and store dependencies.
  *
- * The action is a server action in `voni/src/app/email/actions.ts`, which a node
- * test can only read as text. The behaviour that matters — the hold is written
- * even when a cancel has not confirmed, a stopped pool is not due on the next
- * tick, and "cancelling" is never reported as "stopped" — lives here with every
- * dependency injected, so it is proved against a fake GitHub and a fake row
- * instead of asserted as source shape.
+ * Both are server actions in `voni/src/app/email/actions.ts`, which a node test
+ * can only read as text. The behaviour that matters — the hold is written even
+ * when a cancel has not confirmed, a stopped pool is not due on the next tick,
+ * Start clears the hold before it dispatches, a switch that is off refuses with
+ * a named reason — lives here with every dependency injected, so it is proved
+ * against a fake GitHub and a fake row instead of asserted as source shape.
  *
  * What is intentionally not asserted: call order inside a helper, or the prose
  * of a sentence the action composes. The tests read the returned result and the
@@ -15,20 +16,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  POOL_START_CREDENTIALS,
+  POOL_START_HOLD_MINUTES,
+  POOL_SWITCH_ENV,
+  startPool,
   stopPool,
   type PoolControlStore,
+  type PoolStartDeps,
   type PoolStopDeps,
 } from "./pool-control";
 import { decideDue, RUNNER_OSES, type RunnerOs } from "./sources";
-import type { PoolRunStop, PoolStopOutcome } from "@/lib/github/dispatch";
+import type { DispatchOutcome, PoolHoldInput, PoolRunStop, PoolStopOutcome } from "@/lib/github/dispatch";
 
 /** The three systems, in the order every sentence names them. */
 const ALL: RunnerOs[] = [...RUNNER_OSES];
 
 type Harness = {
-  deps: PoolStopDeps;
-  /** Every hold write, in order: all three is a Stop. */
+  deps: PoolStopDeps & PoolStartDeps;
+  /** Every hold write, in order: `[]` is Start, all three is Stop. */
   holds: RunnerOs[][];
+  dispatches: PoolHoldInput[];
+  records: Date[];
   stopCalls: number;
 };
 
@@ -92,10 +100,16 @@ function stopOutcome(
 function harness(
   overrides: {
     stop?: PoolStopOutcome;
+    switchValue?: string | undefined;
+    secrets?: Partial<Record<string, string | undefined>>;
+    poolTarget?: number;
+    failDispatch?: (os: RunnerOs) => boolean;
     failHoldWrite?: boolean;
   } = {},
 ): Harness {
   const holds: RunnerOs[][] = [];
+  const dispatches: PoolHoldInput[] = [];
+  const records: Date[] = [];
   const state = { stopCalls: 0 };
 
   const store: PoolControlStore = {
@@ -105,17 +119,43 @@ function harness(
     },
   };
 
-  const deps: PoolStopDeps = {
+  const deps = {
     stopRuns: async () => {
       state.stopCalls += 1;
       return overrides.stop ?? stopOutcome();
     },
+    dispatchHold: async (input: PoolHoldInput): Promise<DispatchOutcome> => {
+      if (overrides.failDispatch?.(input.os)) {
+        return {
+          ok: false,
+          error: `GitHub returned HTTP 502 for the ${input.os} pool hold dispatch.`,
+        };
+      }
+      dispatches.push(input);
+      return {
+        ok: true,
+        mode: "dispatched",
+        runUrl: "https://github.com/cipherlogs/voni/actions/workflows/tuxler-pool.yml",
+      };
+    },
     store,
-  };
+    readSwitch: async () => overrides.switchValue,
+    readSecret: async (name: string) =>
+      name in (overrides.secrets ?? {})
+        ? overrides.secrets?.[name]
+        : "configured-value",
+    readPoolTarget: async () => overrides.poolTarget ?? 5,
+    recordDispatch: async (at: Date) => {
+      records.push(at);
+    },
+    now: () => new Date("2026-12-01T18:04:00.000Z"),
+  } satisfies PoolStopDeps & PoolStartDeps;
 
   return {
     deps,
     holds,
+    dispatches,
+    records,
     get stopCalls() {
       return state.stopCalls;
     },
@@ -227,4 +267,133 @@ test("a hold that could not be written is an error, not a silent stop", async ()
   assert.equal(result.ok, false);
   assert.deepEqual(result.held, []);
   assert.match(result.error ?? "", /hold/i, "the operator is told nothing is held");
+});
+
+test("Start clears every hold and dispatches one pool-only run per system", async () => {
+  const fake = harness();
+  const result = await startPool(fake.deps);
+
+  assert.deepEqual(fake.holds, [[]], "every hold is cleared in one write");
+  assert.deepEqual(
+    fake.dispatches.map((dispatch) => dispatch.os),
+    ALL,
+    "one pool-only run per operating system",
+  );
+  for (const dispatch of fake.dispatches) {
+    assert.equal(dispatch.holdMinutes, POOL_START_HOLD_MINUTES);
+    assert.equal(POOL_START_HOLD_MINUTES, 30, "the default hold is thirty minutes");
+    assert.equal(dispatch.target, 5, "the saved pool target travels with the run");
+    assert.equal(dispatch.enabled, true, "the run's own switch is sent as true");
+  }
+  assert.equal(fake.records.length, 1, "the dispatch is recorded once");
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.dispatched, ALL);
+  assert.match(result.message ?? "", /ubuntu, windows and macos/);
+  assert.deepEqual(
+    result.systems.map((system) => [system.os, system.state]),
+    ALL.map((os) => [os, "started"]),
+    "every system gets its own result row",
+  );
+});
+
+test("Start clears a previous stop, so the next tick sees the systems as schedulable", async () => {
+  const fake = harness();
+  const stopped = await stopPool(fake.deps);
+  assert.equal(dueAt(stopped.held, "2026-12-01T18:30:00.000Z").kind, "live");
+
+  const started = await startPool(fake.deps);
+  assert.deepEqual(fake.holds, [ALL, []], "Start empties the holds Stop wrote");
+  assert.deepEqual(started.dispatched, ALL);
+
+  const nextTick = dueAt([], "2026-12-01T18:30:00.000Z");
+  assert.equal(nextTick.kind, "due", "started systems are schedulable again");
+  assert.deepEqual(
+    nextTick.kind === "due" ? nextTick.os : [],
+    ALL,
+    "every system is due, not just the one that was never held",
+  );
+});
+
+test("with the pool switch off, Start refuses, names the switch and changes nothing", async () => {
+  const fake = harness({ switchValue: "false" });
+  const result = await startPool(fake.deps);
+
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", new RegExp(POOL_SWITCH_ENV), "the refusal quotes the variable");
+  assert.deepEqual(fake.dispatches, [], "nothing is dispatched when the switch is off");
+  assert.deepEqual(fake.holds, [], "the hold is not cleared for a start that did not happen");
+  assert.equal(fake.records.length, 0);
+});
+
+test("a switch value that is neither true nor false is a named configuration error", async () => {
+  const fake = harness({ switchValue: "yes" });
+  const result = await startPool(fake.deps);
+
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", new RegExp(POOL_SWITCH_ENV));
+  assert.match(result.error ?? "", /true/);
+  assert.match(result.error ?? "", /false/);
+  assert.deepEqual(fake.dispatches, []);
+});
+
+test("an unset switch dispatches: unset and \"true\" are the same answer", async () => {
+  for (const switchValue of [undefined, "true"]) {
+    const fake = harness({ switchValue });
+    const result = await startPool(fake.deps);
+    assert.equal(result.ok, true, `switch ${String(switchValue)} dispatches`);
+    assert.equal(fake.dispatches.length, 3);
+  }
+});
+
+test("missing credentials are named, every one, before anything is dispatched", async () => {
+  const fake = harness({
+    secrets: { GITHUB_BURST_TOKEN: undefined, EMAIL_CLICK_REPORT_SECRET: undefined },
+  });
+  const result = await startPool(fake.deps);
+
+  assert.equal(result.ok, false);
+  for (const name of POOL_START_CREDENTIALS) {
+    assert.match(result.error ?? "", new RegExp(name), `${name} is named`);
+  }
+  assert.deepEqual(fake.dispatches, [], "no dispatch with a missing credential");
+  assert.deepEqual(fake.holds, [], "a refused start does not clear the hold");
+});
+
+test("one missing credential is named alone: the refusal lists what to fix", async () => {
+  const fake = harness({ secrets: { EMAIL_CLICK_REPORT_SECRET: undefined } });
+  const result = await startPool(fake.deps);
+
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /EMAIL_CLICK_REPORT_SECRET/);
+  assert.doesNotMatch(result.error ?? "", /GITHUB_BURST_TOKEN/);
+  assert.deepEqual(fake.dispatches, []);
+});
+
+test("a partial start names the systems that did not dispatch", async () => {
+  const fake = harness({ failDispatch: (os) => os === "windows" });
+  const result = await startPool(fake.deps);
+
+  assert.equal(result.ok, false, "a partial start is never reported as full success");
+  assert.deepEqual(result.dispatched, ["ubuntu", "macos"]);
+  assert.deepEqual(
+    result.failed.map((failure) => failure.os),
+    ["windows"],
+  );
+  assert.match(result.warning ?? result.error ?? "", /windows/);
+  assert.match(result.warning ?? result.error ?? "", /502/, "the dispatch's own sentence survives");
+  assert.equal(fake.records.length, 1, "the runs that did dispatch are recorded");
+
+  const windows = result.systems.find((system) => system.os === "windows");
+  assert.equal(windows?.state, "failed", "the system that did not dispatch says so in its row");
+  assert.notEqual(windows?.label, "Started");
+  assert.match(windows?.detail ?? "", /502/);
+});
+
+test("a start where every dispatch fails records nothing", async () => {
+  const fake = harness({ failDispatch: () => true });
+  const result = await startPool(fake.deps);
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.dispatched, []);
+  assert.equal(fake.records.length, 0, "a dispatch that never happened is not recorded");
 });

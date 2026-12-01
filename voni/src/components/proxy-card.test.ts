@@ -140,11 +140,11 @@ test("the page reads the report-aware health and passes the request clock", () =
 });
 
 /**
- * Ticket 08: Stop.
+ * Tickets 08 and 09: Start and Stop.
  *
  * Read as source, like the rest of this file: what must survive an edit is that
- * a hold renders as **Stopped** rather than as Live-then-Stale, that Stop keeps
- * per-system pending state and results, and that an unconfirmed stop is never
+ * a hold renders as **Stopped** rather than as Live-then-Stale, that the two
+ * controls keep their own pending state, and that an unconfirmed stop is never
  * printed with the word "Stopped".
  */
 test("a held pool reads Stopped, which is not Live and not a crash", () => {
@@ -171,20 +171,24 @@ test("a held pool reads Stopped, which is not Live and not a crash", () => {
   assert.match(page, /stoppedOses=\{githubConfig\?\.stoppedOses \?\? \[\]\}/);
 });
 
-test("Stop is one control with its own pending state, not a shared flag", () => {
-  assert.equal(
-    (card.match(/useActionState\(stopPool, INITIAL_POOL\)/g) ?? []).length,
-    1,
-    "Stop owns its action state",
-  );
+test("Start and Stop are two controls with their own pending state", () => {
+  // Two separate hooks, one per control: pressing Start must not make Stop look
+  // busy, and each result lands in its own rows.
+  const starts = card.match(/useActionState\(startPool, INITIAL_POOL\)/g) ?? [];
+  const stops = card.match(/useActionState\(stopPool, INITIAL_POOL\)/g) ?? [];
+  assert.equal(starts.length, 1, "Start owns one action state");
+  assert.equal(stops.length, 1, "Stop owns its own, not a shared one");
+  assert.match(card, /pending=\{starting\}/);
+  assert.match(card, /pendingText="Starting…"/);
   assert.match(card, /pending=\{stopping\}/);
   assert.match(card, /pendingText="Stopping…"/);
   assert.match(card, /<LoadingButton/);
+  assert.match(card, />\s*Start exits\s*</);
   assert.match(card, />\s*Stop exits\s*</);
   assert.doesNotMatch(
     card,
     /const \[poolState, poolAction, poolPending\]/,
-    "one shared flag over the controls is the pattern this replaces",
+    "one shared flag over both controls is the pattern this replaces",
   );
 });
 
@@ -213,6 +217,7 @@ test("the outcome is a toast; only a blocking refusal gets an inline Alert", () 
   assert.match(card, /successTitle: titles\.success/);
   assert.match(card, /warningTitle: titles\.warning/);
   assert.match(card, /warning: "Stop requested, still cancelling"/);
+  assert.match(card, /warning: "Partly started"/);
   assert.match(
     card,
     /function isBlockingRefusal\(state: PoolControlState\): boolean \{[\s\S]*?typeof state\.error === "string"[\s\S]*?\(state\.systems\?\.length \?\? 0\) === 0/,
@@ -223,5 +228,6 @@ test("the outcome is a toast; only a blocking refusal gets an inline Alert", () 
     /\(blocking \? \{ ok: false \} : state\)/,
     "the same sentence is never shown twice: the toast yields to the Alert",
   );
+  assert.match(card, /<Alert variant="destructive" data-testid="email-proxy-start-error">/);
   assert.match(card, /data-testid="email-proxy-stop-error"/);
 });
