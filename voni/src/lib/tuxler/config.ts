@@ -1,7 +1,7 @@
 /**
  * The pool's operator-configured sizes, read once when the client starts.
  *
- * Two numbers reach the client this way:
+ * Three numbers reach the client this way:
  *
  *   - `TUXLER_POOL_TARGET` (default 5, 3–8) — the size the pool fills to. It is
  *     the console's saved `proxy_pool_target`, carried on the dispatch and
@@ -10,8 +10,13 @@
  *     refill tree may grow. `0` means the root bucket only, so no child is ever
  *     dialled. It is a client-side setting, not a dispatch input: a change costs
  *     changes, and the operator turns the budget down on the runner.
+ *   - `TUXLER_POOL_SESSIONS` (default 1, 1–8) — the session budget. One session
+ *     owns exactly one live exit, so this is the pool's live-exit ceiling: at one
+ *     the pool is the measured single-session pool, and at five a requested five
+ *     is held as five. The target, maximum and refill threshold are bounded by
+ *     it rather than by the per-session law.
  *
- * Both are validated rather than clamped. A pool that silently becomes five
+ * All are validated rather than clamped. A pool that silently becomes five
  * because the card said eleven would be a setting that does not reach the
  * client, which is exactly the failure this module exists to end.
  */
@@ -20,10 +25,11 @@ import {
   PROXY_POOL_MIN,
   PROXY_POOL_TARGET_DEFAULT,
 } from "@/lib/email/proxy-policy";
-import { POOL_DEPTH } from "./pool";
+import { POOL_DEPTH, POOL_SESSIONS } from "./pool";
 
 export const POOL_TARGET_ENV = "TUXLER_POOL_TARGET";
 export const POOL_DEPTH_ENV = "TUXLER_POOL_DEPTH";
+export const POOL_SESSIONS_ENV = "TUXLER_POOL_SESSIONS";
 
 /** A configuration value the client refuses to start with. */
 export class PoolConfigError extends Error {
@@ -36,6 +42,7 @@ export class PoolConfigError extends Error {
 export interface PoolConfig {
   readonly target: number;
   readonly depth: number;
+  readonly sessions: number;
 }
 
 function readInteger(raw: string | undefined, name: string, fallback: number): number {
@@ -48,7 +55,7 @@ function readInteger(raw: string | undefined, name: string, fallback: number): n
 }
 
 /**
- * The pool's two sizes from the environment, or a refusal naming the variable.
+ * The pool's three sizes from the environment, or a refusal naming the variable.
  * An unset or blank variable is the default; anything outside its range is an
  * error, never a quiet substitution.
  */
@@ -69,5 +76,12 @@ export function poolConfigFromEnv(
     );
   }
 
-  return { target, depth };
+  const sessions = readInteger(env[POOL_SESSIONS_ENV], POOL_SESSIONS_ENV, POOL_SESSIONS);
+  if (sessions < POOL_SESSIONS || sessions > PROXY_POOL_MAX) {
+    throw new PoolConfigError(
+      `${POOL_SESSIONS_ENV} must be from ${POOL_SESSIONS} (one session) to ${PROXY_POOL_MAX}, got ${sessions}`,
+    );
+  }
+
+  return { target, depth, sessions };
 }

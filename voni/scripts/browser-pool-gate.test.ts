@@ -1,22 +1,25 @@
 /**
  * The pool gate: the one thing between a dispatched Segment and a Click.
  *
- * The workflow refuses to click unless this reports at least three ready US
- * exits, so its rules are checked here rather than trusted to a shell step. Two
- * promises matter more than the rest: the wait is bounded, and a refusal names
- * why — a gate that hangs or that fails without a sentence is a run nobody can
- * diagnose. Nothing in the report may carry the account.
+ * The workflow refuses to click unless this reports the ready US exits the run
+ * asked the pool for, so its rules are checked here rather than trusted to a
+ * shell step. Two promises matter more than the rest: the wait is bounded, and a
+ * refusal names why — a gate that hangs or that fails without a sentence is a run
+ * nobody can diagnose. Nothing in the report may carry the account.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  POOL_GATE_MIN_READY,
+  POOL_GATE_FALLBACK_TARGET,
+  POOL_GATE_HANDSHAKE_MS,
   POOL_GATE_POLL_MS,
   POOL_GATE_TIMEOUT_MS,
   POOL_REPORT_PATH,
@@ -24,10 +27,13 @@ import {
   buildPoolReport,
   evaluatePoolGate,
   finalSnapshot,
+  gateTimeoutMs,
   mergeFinalReport,
   MAX_CLIENT_LOG_CHARS,
   readClientLogTail,
   redactCredentials,
+  requestedTarget,
+  requiredReady,
   waitForPoolGate,
   writePoolReport,
 } from "./browser-pool-gate.mjs";
@@ -245,7 +251,7 @@ test("the report names every exit, its city and ASN, the refills and the failure
   const verdict = evaluatePoolGate(health());
   const report = buildPoolReport({ gate: { ...verdict, attempts: 2, waitedMs: 4_000 } });
 
-  assert.equal(report.minReady, POOL_GATE_MIN_READY);
+  assert.equal(report.minReady, POOL_GATE_FALLBACK_TARGET);
   assert.equal(report.gate.ok, true);
   assert.equal(report.gate.attempts, 2);
   assert.equal(report.gate.waitedMs, 4_000);
@@ -331,25 +337,145 @@ test("a final snapshot adds the run's counts and keeps the gate's verdict", () =
   assert.match(stillMerged.final.error, /did not answer/);
 });
 
-test("the gate is three exits, a three-minute bound and a report beside the screenshots", () => {
-  assert.equal(POOL_GATE_MIN_READY, 3);
-  assert.equal(POOL_GATE_TIMEOUT_MS, 180_000);
+test("the gate is the requested exit count, one handshake each, and a report beside the screenshots", () => {
+  // The rule that replaced the fixed three: a five-exit run waits for five, and
+  // the bound grows with it, so a healthy five-exit pool is not failed for being
+  // slow. Three handshakes is the old three minutes, unchanged.
+  assert.equal(POOL_GATE_HANDSHAKE_MS * 3, 180_000);
+  assert.equal(gateTimeoutMs(3), 180_000);
+  assert.equal(gateTimeoutMs(5), 300_000);
+  assert.equal(POOL_GATE_TIMEOUT_MS, gateTimeoutMs(POOL_GATE_FALLBACK_TARGET));
   assert.ok(POOL_GATE_POLL_MS > 0 && POOL_GATE_POLL_MS < POOL_GATE_TIMEOUT_MS);
   assert.equal(POOL_REPORT_PATH, "pool-report.json");
 });
+
+test("the requested target is the run's own variable, and three when it names none", () => {
+  assert.equal(requestedTarget({ TUXLER_POOL_TARGET: "5" }), 5);
+  assert.equal(requestedTarget({ TUXLER_POOL_TARGET: " 3 " }), 3);
+  assert.equal(requestedTarget({}), POOL_GATE_FALLBACK_TARGET);
+  assert.equal(
+    requestedTarget({ TUXLER_POOL_TARGET: "five" }),
+    POOL_GATE_FALLBACK_TARGET,
+    "a target the client would refuse to start on is not a number to wait for",
+  );
+});
+
+test("a five-exit run needs five ready exits, not three", () => {
+  const five = [EXIT(11), EXIT(12), EXIT(13), EXIT(14), EXIT(15)];
+
+  const four = evaluatePoolGate(
+    health({ ready: 4, pool: five.slice(0, 4), liveExitLimit: 5 }),
+    5,
+  );
+  assert.equal(four.ok, false, "four ready exits are short of a five-exit target");
+  assert.equal(four.reason, "short-of-exits");
+  assert.equal(four.retryable, true, "the fifth handshake may still land");
+  assert.equal(four.required, 5);
+  assert.match(four.detail ?? "", /4 of 5/);
+
+  const complete = evaluatePoolGate(health({ ready: 5, pool: five, liveExitLimit: 5 }), 5);
+  assert.equal(complete.ok, true);
+  assert.equal(complete.required, 5);
+  assert.equal(complete.liveExitLimit, 5);
+});
+
+test("the target is capped by the exits the client can actually hold", () => {
+  // A single-session client cannot produce five exits; asking for them would
+  // fail a healthy pool forever. The limit the client reports wins when it is
+  // smaller, and the report still says which target was asked for.
+  assert.equal(requiredReady({ liveExitLimit: 1 }, 5), 1);
+  assert.equal(requiredReady({ liveExitLimit: 3 }, 5), 3);
+  assert.equal(requiredReady({ liveExitLimit: 8 }, 5), 5, "a larger pool is not a larger ask");
+  assert.equal(requiredReady(null, 5), 5, "nothing read yet still states what the run asked for");
+
+  const verdict = evaluatePoolGate(
+    health({ ready: 1, pool: [EXIT(14)], liveExitLimit: 1 }),
+    5,
+  );
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.required, 1);
+});
+
+test("a parent exit counts toward the target without being counted as leasable", () => {
+  // A five-exit pool dials four child sessions through the root's exit. That
+  // root answers and is reported ready, but it is never leased, so the pool can
+  // hand out four while reporting five. The gate requires the ready count the
+  // pool publishes (parents included) and never a fifth leasable exit, which no
+  // five-exit pool could offer.
+  const five = [EXIT(11), EXIT(12), EXIT(13), EXIT(14), EXIT(15)];
+  const verdict = evaluatePoolGate(health({ ready: 5, pool: five, liveExitLimit: 5 }), 5);
+  assert.equal(verdict.ok, true);
+  assert.equal(verdict.exits.length, 5, "the parent is one of the five the report names");
+  assert.equal(requiredReady({ liveExitLimit: 5 }, 5), 5, "the requirement is the target, not target + 1");
+});
+
+test("a five-exit wait covers five handshakes, not the three-minute bound", async () => {
+  const clock = fakeClock();
+  const five = [EXIT(11), EXIT(12), EXIT(13), EXIT(14), EXIT(15)];
+  const client = scriptedClient([
+    health({ ready: 4, pool: five.slice(0, 4), liveExitLimit: 5 }),
+  ]);
+
+  const verdict = await waitForPoolGate({
+    controlUrl: "http://127.0.0.1:41000",
+    target: 5,
+    pollMs: 60_000,
+    fetcher: client.fetcher,
+    now: clock.now,
+    sleep: clock.sleep,
+  });
+
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reason, "short-of-exits");
+  assert.equal(verdict.required, 5);
+  assert.equal(verdict.waitedMs, gateTimeoutMs(5), "the deadline is five handshakes");
+  assert.ok(verdict.waitedMs > 180_000, "three minutes would have failed a healthy five-exit pool");
+});
+
+
+function gateEnv(env: Record<string, string>): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of [
+    "TUXLER_ENABLED",
+    "TUXLER_CONTROL_URL",
+    "TUXLER_POOL_TARGET",
+  ]) {
+    delete childEnv[name];
+  }
+  return Object.assign(childEnv, env);
+}
 
 function runGate(
   env: Record<string, string>,
   args: string[],
 ): { status: number | null; stdout: string; stderr: string } {
-  const childEnv: NodeJS.ProcessEnv = { ...process.env };
-  for (const name of ["TUXLER_ENABLED", "TUXLER_CONTROL_URL"]) delete childEnv[name];
-  Object.assign(childEnv, env);
   return spawnSync(process.execPath, ["--import", "tsx", SCRIPT, ...args], {
     cwd: VONI,
-    env: childEnv,
+    env: gateEnv(env),
     encoding: "utf8",
     timeout: 30_000,
+  });
+}
+
+/**
+ * The same run, without blocking this process: a scripted client served from a
+ * test is only answered while the test's own event loop is free.
+ */
+function runGateAsync(
+  env: Record<string, string>,
+  args: string[],
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, ["--import", "tsx", SCRIPT, ...args], {
+      cwd: VONI,
+      env: gateEnv(env),
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (stderr += chunk));
+    child.on("error", fail);
+    child.on("close", (status) => done({ status, stdout, stderr }));
   });
 }
 
@@ -542,3 +668,94 @@ test("one live exit satisfies the gate when the client reports the protocol limi
   assert.equal(verdict.ok, true);
   assert.equal(verdict.ready, 1);
 });
+
+test("the artifact carries the count the run asked for and the limit the pool holds", () => {
+  // Ticket 22 reads these from the stored report, so the gate must write both:
+  // a required count alone cannot tell five exits from five given a one-session
+  // client.
+  const five = [EXIT(11), EXIT(12), EXIT(13), EXIT(14), EXIT(15)];
+  const verdict = evaluatePoolGate(health({ ready: 5, pool: five, liveExitLimit: 5 }), 5);
+  const report = buildPoolReport({ gate: verdict, env: {} });
+
+  assert.equal(report.minReady, 5, "the required count is the target");
+  assert.equal(report.liveExitLimit, 5, "and the pool's own ceiling rides beside it");
+  assert.equal(report.gate.required, 5);
+
+  const single = buildPoolReport({
+    gate: evaluatePoolGate(health({ ready: 1, pool: [EXIT(14)], liveExitLimit: 1 }), 5),
+    env: {},
+  });
+  assert.equal(single.minReady, 1, "a one-session client is required to hold one, not five");
+  assert.equal(single.liveExitLimit, 1, "and the report says why the ask was cut down");
+});
+
+test("a failed gate writes its report and no click row; a pool-only run cannot fail one", async () => {
+  // The click path: the gate refuses this pool at once (a rejected login is not a
+  // state a refill heals), writes the reason, and exits non-zero — so the click
+  // step that follows never runs and no click row exists. The pool-only run reads
+  // the same client and exits 0: `--final` is the report half, not the gate's
+  // readiness rule, and a held pool that is short is a fact to display.
+  const refusedHealth = health({
+    ok: false,
+    ready: 1,
+    pool: [EXIT(14)],
+    liveExitLimit: 5,
+    lastError: { reason: "login-rejected", message: "the account was refused" },
+    parked: true,
+    session: { state: "failed", frames: [] },
+  });
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(refusedHealth));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  const controlUrl = `http://127.0.0.1:${port}`;
+
+  const dir = mkdtempSync(join(tmpdir(), "gate-poolonly-"));
+  try {
+    const clickReport = join(dir, "click-report.json");
+    const click = await runGateAsync(
+      { TUXLER_ENABLED: "true", TUXLER_CONTROL_URL: controlUrl, TUXLER_POOL_TARGET: "5" },
+      ["--report", clickReport],
+    );
+    assert.equal(click.status, 1, "the click path is refused, so its next step never runs");
+    assert.match(click.stderr, /login-rejected/, "the refusal names the client's own reason");
+
+    const refused = JSON.parse(readFileSync(clickReport, "utf8"));
+    assert.equal(refused.gate.ok, false);
+    assert.equal(refused.gate.reason, "login-rejected");
+    assert.equal(refused.gate.required, 5, "the failure states what the run asked for");
+
+    const poolReport = join(dir, "pool-report.json");
+    const poolOnly = await runGateAsync(
+      { TUXLER_ENABLED: "true", TUXLER_CONTROL_URL: controlUrl, TUXLER_POOL_TARGET: "5" },
+      ["--final", "--report", poolReport],
+    );
+    assert.equal(poolOnly.status, 0, "a held pool that is short is reported, never a failed run");
+    assert.match(poolOnly.stdout, /final/);
+
+    const stored = JSON.parse(readFileSync(poolReport, "utf8"));
+    assert.equal(stored.final.ok, true, "the end-of-run half records the client it read");
+    assert.equal(stored.final.ready, 1);
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the pool-only workflow runs only the report half of the gate", () => {
+  // `tuxler-pool.yml` reuses this script's writer (`--final`) for its per-minute
+  // health report. If that invocation ever lost the flag, a short pool would end
+  // the hold instead of reporting it — the readiness rule belongs to a click.
+  const workflow = readFileSync(
+    resolve(VONI, "..", ".github/workflows/tuxler-pool.yml"),
+    "utf8",
+  );
+  const invocations = workflow.match(/browser-pool-gate\.mjs[^\n]*/g) ?? [];
+  assert.ok(invocations.length > 0, "the hold reports health through this script");
+  for (const invocation of invocations) {
+    assert.match(invocation, /--final/, "the pool-only run never runs the click gate");
+  }
+});
+

@@ -1,27 +1,34 @@
 /**
- * The pool: one live exit, rotated on release.
+ * The pool: one live exit per session, returned to ready on a good release.
  *
  * Tuxler owns exactly one live exit per session: the next `CHANGE_IP_COUNTRY_CITY`
- * kills the previous exit's tunnel port. A queue of ready exits is therefore
- * fiction, and `POOL_LIVE_EXITS` records why. A lease spends nothing; a good
- * release retires the exit that served the Click and spends exactly one change on
- * its replacement, because that port is already dead the moment the change is
- * sent. A death is replaced at once (plan §4.3), because an exit that twice failed
- * is gone and the pool serves no Click at all. The operator's configured target,
- * maximum and refill threshold are still validated across three to eight, but the
- * pool's effective sizes are capped and reported as `liveExitLimit` — a setting
- * that is capped must be visible, never silently obeyed.
+ * kills the previous exit's tunnel port. `POOL_LIVE_EXITS` records why. A lease
+ * spends nothing, and a **good release costs nothing either**: the exit goes back
+ * to the ready set exactly as it was, because nothing in the session changed. Only
+ * a session that must re-`CHANGE_IP` retires an exit and spends a change — a death
+ * (the second failed release) or an operator rotation. Replacing an exit that
+ * still answers would spend a change to learn what the pool already knows, and a
+ * warm pool is what makes repeated clicks cheaper (ADR-0016).
+ *
+ * An exit a child bucket was dialled through is a **parent**: it is the child's
+ * control path, so it is structure, not supply. Closing it would kill a session
+ * that every report still calls ready, so it is never released, and trimming never
+ * drops the last link of a live bucket.
+ *
+ * The operator's configured target, maximum and refill threshold are still
+ * validated across three to eight, but the pool's effective sizes are capped and
+ * reported as `liveExitLimit` — a setting that is capped must be visible, never
+ * silently obeyed.
  *
  * Ticket 06 adds the refill budget. The relay meters changes per account and client
  * egress IP, so a *bucket* is an address: the root bucket is the runner's own
  * address, and a child bucket is a second relay session dialled through a ready
  * exit, which the relay sees as that exit's address and meters afresh. Depth is how
  * many levels that tree may grow (default three) — a budget for refills, never extra
- * concurrency: the exits still stop at the same (one-exit) target and maximum. Two
- * further rules keep the budget spendable: a session sends at most five changes in a
- * row before it cools down or switches bucket (a burst is what triggers the relay's
- * silence), and a session that stops answering is closed and reconnected through
- * the same parent rather than being counted as thin US supply.
+ * concurrency. Two further rules keep the budget spendable: a session sends at most
+ * five changes in a row before it cools down or switches bucket (a burst is what
+ * triggers the relay's silence), and a session that stops answering is closed and
+ * reconnected through the same parent rather than being counted as thin US supply.
  *
  * The report is read-only by construction: `snapshot()` and `health()` read the
  * sessions' account frames and the pool's maps, and never kick a refill.
@@ -55,17 +62,27 @@ import type { AsnLookup } from "./validate";
  *   older  port=32436 → ECONNRESET in 277ms
  * ```
  *
- * A second `CHANGE_IP_COUNTRY_CITY` kills the previous exit's tunnel port, so any
- * target above one promises exits that are dead on arrival and fails the click
- * that draws one. The configured sizes below stay the operator's vocabulary; this
- * is the ceiling the pool's effective target, maximum and refill threshold obey.
+ * A second `CHANGE_IP_COUNTRY_CITY` kills the previous exit's tunnel port, so a
+ * session may never serve two exits: the second change it sends is what kills the
+ * first port. This is a cap on a *session*, not on the pool — the pool's size is
+ * its session count (`POOL_SESSIONS`), and five exits are five sessions, each
+ * holding one (ADR-0016).
  */
 export const POOL_LIVE_EXITS = 1;
-/** The operator's requested ready-exit target, capped by `POOL_LIVE_EXITS`. */
+/**
+ * Sessions the pool runs at its default. One session owns exactly one live exit,
+ * so a pool of five exits is five *sessions* rather than five ports on one. This
+ * is the switch's default: at one the pool is the single-session pool the probe
+ * measured before ADR-0016, and the click path cannot regress. `TUXLER_POOL_SESSIONS`
+ * raises it; the pool's target, maximum and refill threshold are bounded by the
+ * session count, never by the per-session law.
+ */
+export const POOL_SESSIONS = 1;
+/** The operator's requested ready-exit target, capped by the session count. */
 export const POOL_TARGET = 5;
-/** The requested refill threshold, capped by `POOL_LIVE_EXITS` and then the target. */
+/** The requested refill threshold, capped by the target and the session count. */
 export const POOL_REFILL_BELOW = 3;
-/** The requested hard ceiling, capped by `POOL_LIVE_EXITS`. */
+/** The requested hard ceiling, capped by the session count. */
 export const POOL_MAX = 8;
 /** How long an acquire waits before it fails loudly. */
 export { POOL_ACQUIRE_WAIT_MS } from "./timing";
@@ -144,15 +161,16 @@ export interface PoolExitReport {
 }
 
 export interface PoolSnapshot {
-  /** The effective target: the operator's request capped by `POOL_LIVE_EXITS`. */
+  /** The effective target: the operator's request capped by the session count. */
   target: number;
   /** The effective threshold, capped like the target. */
   refillBelow: number;
-  /** The effective maximum, capped like the target. */
+  /** The effective maximum, capped like the target — the pool's session count. */
   max: number;
   /**
-   * The cap the configured sizes were reduced to. A console that asked for three
-   * exits must be able to read why the pool holds one.
+   * The cap the configured sizes were reduced to: one live exit per session, so
+   * this is the session count. A console that asked for three leaves on a
+   * single-session pool must be able to read why the pool holds one.
    */
   liveExitLimit: number;
   /** The refill budget the pool may grow to. */
@@ -216,6 +234,12 @@ export interface ExitPoolOptions {
   target?: number;
   refillBelow?: number;
   max?: number;
+  /**
+   * The session budget: how many Tuxler sessions the pool may run, one live exit
+   * each. The target, maximum and refill threshold are bounded by it. Defaults to
+   * one, the measured single-session pool; `TUXLER_POOL_SESSIONS` raises it.
+   */
+  sessions?: number;
   /** The refill budget: how many child buckets deep the tree may grow. Defaults to three. */
   depth?: number;
   /** Defaults to ten seconds: one refill plus a handshake. */
@@ -259,8 +283,9 @@ export interface ExitPool {
   health: () => HealthPool;
   /** Take one exit, or fail with a reason after `waitMs`. Never spends a change. */
   acquire: (options?: { waitMs?: number }) => Promise<ExitLease>;
-  /** Give an exit back. `good` retires it and spends one change on a replacement;
-   *  `failed` counts a strike, and the second one also retires it. */
+  /** Give an exit back. `good` returns it to ready with no change spent;
+   *  `failed` counts a strike, and the second one retires it and spends one change.
+   *  An exit a child bucket tunnels through is refused, never released. */
   release: (exitId: string, outcome: "good" | "failed") => Promise<void>;
   /** Close every listener the pool owns, then fill a fresh pool. */
   restart: () => Promise<void>;
@@ -389,14 +414,18 @@ function watermarkOf(session: PoolSession): { resetAt: string | null; used: numb
 const MAX_RECONNECTS_IN_A_ROW = 3;
 export function createExitPool(options: ExitPoolOptions): ExitPool {
   const requestedTarget = bounded(options.target, POOL_TARGET, 1);
-  const target = Math.min(requestedTarget, POOL_LIVE_EXITS);
+  // One session owns exactly one live exit, so the session count — not the
+  // per-session law — is what bounds the pool's sizes. At the default of one the
+  // numbers are the ones the original pool used, to the value.
+  const sessions = bounded(options.sessions, POOL_SESSIONS, 1);
+  const target = Math.min(requestedTarget, sessions);
   const max = Math.min(
     Math.max(requestedTarget, bounded(options.max, POOL_MAX, 1)),
-    POOL_LIVE_EXITS,
+    sessions,
   );
   const refillBelow = Math.min(
     Math.min(bounded(options.refillBelow, POOL_REFILL_BELOW, 1), target),
-    POOL_LIVE_EXITS,
+    sessions,
   );
   const acquireWaitMs = bounded(options.acquireWaitMs, POOL_ACQUIRE_WAIT_MS, 0);
   const retryDelayMs = bounded(options.retryDelayMs, 1_000, 0);
@@ -441,9 +470,20 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
 
   const buckets: Bucket[] = [];
 
+  /**
+   * Whether an exit is a link: a child bucket was dialled through it, so it is that
+   * session's control path. A parent exit is structure, not supply — closing it
+   * kills a child that both reports still call ready.
+   */
+  const isLink = (entry: Entry): boolean =>
+    buckets.some((bucket) => bucket.parent === entry);
+
   const idle = (): Entry | undefined => {
     const ready = [...entries.values()].filter(
-      (entry) => !entry.leased && entry.exit.state === "ready",
+      // A parent exit is structure, not supply: a child session dials the relay
+      // through it, so leasing it would hand a Click the control path under a
+      // child that both reports still call ready.
+      (entry) => !entry.leased && entry.exit.state === "ready" && !isLink(entry),
     );
     if (ready.length === 0) return undefined;
     const at =
@@ -453,6 +493,10 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
     return ready[(at + 1) % ready.length];
   };
 
+  /**
+   * Every live exit the pool holds, parents included: a parent's port really does
+   * answer, which is why the probe counted five. It is simply never leased.
+   */
   const readyCount = (): number => {
     let count = 0;
     for (const entry of entries.values()) {
@@ -610,14 +654,11 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
   function trim(): void {
     if (entries.size <= target) return;
     // An exit a child bucket was opened through is a parent: closing it would
-    // close that bucket's session and every exit nested behind it.
-    const parents = new Set<string>();
-    for (const bucket of buckets) {
-      if (bucket.parent !== null) parents.add(bucket.parent.exit.id);
-    }
+    // close that bucket's session and every exit nested behind it. Trimming must
+    // never drop the last link of a live bucket.
     for (const entry of [...entries.values()]) {
       if (entries.size <= target) return;
-      if (entry.leased || parents.has(entry.exit.id)) continue;
+      if (entry.leased || isLink(entry)) continue;
       entries.delete(entry.exit.id);
       track(entry.exit);
     }
@@ -638,17 +679,12 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
     const factory = options.openSession;
     if (factory === undefined) return null;
 
-    // A child is metered by the address the relay sees: the parent exit's. Prefer
-    // an idle exit whose address is not already a bucket, so the child is fresh.
-    const spent = new Set<string>();
-    for (const bucket of buckets) {
-      const ip = bucket.session.snapshot().clientIp;
-      if (ip !== null) spent.add(ip);
-    }
+    // A child is metered by the address the relay sees: the parent exit's. Any
+    // ready exit can carry one, including a parent that already carries others —
+    // the probe's siblings shape is four child sessions over one root exit.
     let parent: Entry | undefined;
     for (const entry of entries.values()) {
       if (entry.leased || entry.exit.state !== "ready") continue;
-      if (spent.has(entry.exit.ip)) continue;
       parent = entry;
       break;
     }
@@ -683,18 +719,31 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
     }
   }
 
-  /** Which bucket may spend next: the deepest live one, a cooldown, or nothing. */
+  /**
+   * Whether a bucket already owns a live exit. One session holds exactly one: a
+   * second `CHANGE_IP_COUNTRY_CITY` inside it kills the first exit's tunnel port,
+   * so a bucket that holds an exit may not spend. Growth is a new session.
+   */
+  const holdsLiveExit = (bucket: Bucket): boolean =>
+    [...entries.values()].some((entry) => entry.bucket === bucket);
+
+  /**
+   * Which bucket may spend next: the deepest one that holds no exit yet, a
+   * cooldown, a child session, or nothing. A pool short of its target grows by
+   * opening a child session through a ready parent — not by spending a second
+   * change inside a session that is already serving an exit.
+   */
   async function pickBucket(): Promise<BucketPick> {
     let open: Bucket | undefined;
     for (const bucket of buckets) {
-      if (bucket.exhausted) continue;
+      if (bucket.exhausted || holdsLiveExit(bucket)) continue;
       if (open === undefined || bucket.depth > open.depth) open = bucket;
     }
     if (open !== undefined) {
       if (open.consecutive < paceBurst) return { kind: "spend", bucket: open };
       return { kind: "cool", bucket: open };
     }
-    // Every bucket is spent. Grow the tree while the budget allows, or stop loudly.
+    // No bucket may spend. Grow the tree while the budget allows, or stop loudly.
     if (options.openSession === undefined) return { kind: "quota" };
     if (!linksOpen()) return { kind: "quota" };
     const child = await openChild();
@@ -1005,7 +1054,7 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
       target,
       refillBelow,
       max,
-      liveExitLimit: POOL_LIVE_EXITS,
+      liveExitLimit: max,
       depth,
       ready: readyCount(),
       total: entries.size,
@@ -1046,7 +1095,7 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
       return {
         ready: readyCount(),
         exits,
-        liveExitLimit: POOL_LIVE_EXITS,
+        liveExitLimit: max,
         buckets: reportBuckets(),
         refills,
         reconnects,
@@ -1065,10 +1114,11 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
       if (closed) {
         return Promise.reject(new PoolUnavailableError("not-ready", "the pool is closed"));
       }
-      // Leases are serialized by capacity, not by a lock: the pool owns at most
-      // `POOL_LIVE_EXITS` exits, so an outstanding lease leaves no idle entry and
-      // a second caller joins the waiter queue below. Handing out the same port to
-      // two Clicks would mean the next change retires the exit under the first.
+      // Leases are serialized by capacity, not by a lock: a lease takes an idle
+      // exit and the pool refills only up to its target, so an outstanding lease
+      // leaves no idle entry and a second caller joins the waiter queue below.
+      // Handing out the same port to two Clicks would mean the next change retires
+      // the exit under the first.
       const entry = idle();
       if (entry !== undefined) {
         entry.leased = true;
@@ -1094,23 +1144,30 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
       if (entry === undefined) {
         throw new Error(`the pool does not hold exit ${exitId}`);
       }
+      if (isLink(entry)) {
+        // Refused, and in the pool's own typed shape: a child session dials the
+        // relay through this exit, so releasing it would tear down the tunnel
+        // under a child that both reports still call ready.
+        throw new PoolUnavailableError(
+          "not-ready",
+          `exit ${exitId} carries a child session and is never released`,
+        );
+      }
       entry.leased = false;
       entry.strikes = outcome === "good" ? 0 : entry.strikes + 1;
-      // One strike keeps the exit: the failure may have been the click, and the
-      // strike rule is the existing death path, not a rotation.
-      if (outcome !== "good" && entry.strikes < 2) {
+      // A good release gives the exit back exactly as it was — no `CHANGE_IP` is
+      // sent, so the port is still alive and no change is spent. One strike also
+      // keeps the exit: the failure may have been the click, not the exit.
+      if (outcome === "good" || entry.strikes < 2) {
         trim();
         notify();
         return;
       }
-      // A good release retires the exit. The refill that follows spends one change,
-      // and that change kills this exit's tunnel port, so returning it to the queue
-      // would promise the next Click a port that is already dead. A second strike
-      // retires it for the same reason the strike rule always had (plan §4.3).
+      // The second strike retires the exit: the session must re-change, and that
+      // change is what closes this exit's tunnel port. The death is replaced at
+      // once, at the cost of that one change, rather than leaving a Click short.
       entries.delete(exitId);
       await entry.exit.close();
-      // The death is replaced at once, at the cost of one change, rather than
-      // leaving the pool a Click short.
       evaluate(true);
     },
 
