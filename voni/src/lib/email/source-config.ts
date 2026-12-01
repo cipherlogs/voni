@@ -17,6 +17,7 @@ import { db } from "@/lib/db";
 import { affiliateClicks, emailSources } from "@/lib/db/schema";
 import {
   CLICK_PRODUCERS,
+  RUNNER_OS_VALUES,
   type ClickProducer,
   type RunnerOs,
 } from "@/lib/email/click-report";
@@ -35,6 +36,11 @@ export type SourceConfig = {
   segmentSeconds: number;
   /** How soon a silent runner may be replaced; also the anti-thrash gap. */
   restartSeconds: number;
+  /**
+   * Operating systems the operator stopped. A hold, not a disable: the scheduler
+   * treats a held OS as never due until Start clears it.
+   */
+  stoppedOses: RunnerOs[];
   /** The anti-thrash guard; null when this source never dispatched. */
   lastDispatchedAt: Date | null;
 };
@@ -56,6 +62,7 @@ export async function readSourceConfig(
       windowStartHour: emailSources.windowStartHour,
       segmentSeconds: emailSources.segmentSeconds,
       restartSeconds: emailSources.restartSeconds,
+      stoppedOses: emailSources.stoppedOses,
       lastDispatchedAt: emailSources.lastDispatchedAt,
     })
     .from(emailSources)
@@ -69,7 +76,16 @@ export async function readSourceConfig(
   if (!(CLICK_PRODUCERS as readonly string[]).includes(row.producer)) {
     return null;
   }
-  return { ...row, producer: row.producer as ClickProducer };
+  return {
+    ...row,
+    producer: row.producer as ClickProducer,
+    // `stopped_oses` is text like `producer`, so an entry naming an OS this app
+    // does not dispatch is not a hold on anything: drop it rather than pass a
+    // value the per-OS decision could never match back as if it were known.
+    stoppedOses: row.stoppedOses.filter((os): os is RunnerOs =>
+      (RUNNER_OS_VALUES as readonly string[]).includes(os),
+    ),
+  };
 }
 
 /**

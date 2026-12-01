@@ -954,6 +954,19 @@ export const emailSources = pgTable("email_sources", {
   restartSeconds: integer("restart_seconds").notNull().default(60),
   /** UTC hour a window may start at, 0-23. */
   windowStartHour: integer("window_start_hour").notNull().default(7),
+  /**
+   * Runner operating systems the operator has explicitly stopped.
+   *
+   * A **hold**, not a disable: `enabled = false` turns the whole source off,
+   * while an OS in this array is a source that is still enabled but was
+   * stopped by hand, so nothing may dispatch it until Start clears it. Hold
+   * state lives on the source row because it must outlive the run it was
+   * written against — a run ends, the operator's decision does not.
+   *
+   * The empty default *is* the backfill: nothing is stopped today, so rows
+   * written before this column existed keep their meaning with no rewrite.
+   */
+  stoppedOses: text("stopped_oses").array().notNull().default([]),
   lastDispatchedAt: timestamp("last_dispatched_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
