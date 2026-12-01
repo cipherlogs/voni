@@ -400,15 +400,18 @@ function osStatus(
 }
 
 /**
- * The worst OS status, in the order the ticket fixes:
- * disabled, outside active hours, then any OS never run, any stale, else live.
+ * The worst OS status, in the order the ticket fixes: outside active hours,
+ * then any OS never run, any stale, else live.
+ *
+ * The enabled switch is deliberately absent: it is the header's status badge,
+ * and a second badge saying "Disabled" beside it was the duplicate ticket 13
+ * removed. When the source is off, the card says its runs are not scheduled;
+ * health only describes what a scheduled run did.
  */
 function worstHealth(
-  enabled: boolean,
   outsideWindow: boolean,
   statuses: readonly OsStatus[],
 ): SourceCardSummary["health"] {
-  if (!enabled) return { label: "Disabled", variant: "outline" };
   if (outsideWindow) {
     return { label: "Outside active hours", variant: "outline" };
   }
@@ -585,7 +588,9 @@ export function GithubSourceCard({
         },
         health: !configured
           ? { label: "Not configured", variant: "destructive" }
-          : worstHealth(enabled, outsideWindow, statuses),
+          : !enabled
+            ? { label: "Not scheduled", variant: "outline" }
+            : worstHealth(outsideWindow, statuses),
       }}
     >
       {config === null ? (
@@ -851,22 +856,11 @@ export function GithubSourceCard({
                 {enabled ? "Disable source" : "Enable source"}
               </LoadingButton>
               <p className="text-muted-foreground text-sm">
-                {enabled
-                  ? "Enabled: the ticker restarts a dead OS inside the window."
-                  : "Disabled: nothing is dispatched, whatever the schedule says."}
+                The ticker restarts a dead OS inside the window; a disabled
+                source dispatches nothing, whatever the schedule says.
               </p>
             </form>
           </section>
-
-          {enabled ? null : (
-            <p
-              className="rounded-lg border px-3 py-2 text-sm"
-              data-testid="email-github-disabled"
-            >
-              This source is disabled. Nothing clicks from GitHub, and the OS
-              rows below show what was last recorded rather than a live run.
-            </p>
-          )}
 
           <section
             aria-label="GitHub runs by operating system"

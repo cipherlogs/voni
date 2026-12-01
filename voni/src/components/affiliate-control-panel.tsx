@@ -24,6 +24,7 @@ import { formatCount, useActionToast } from "@/components/action-feedback";
 import { LoadingButton } from "@/components/loading-button";
 import { describeClickExit } from "@/lib/email/click-exit";
 import type { ClickProxyKind } from "@/lib/email/click-report";
+import type { WindowTotals } from "@/lib/email/console-state";
 import {
   SourceCard,
   type SourceCardSummary,
@@ -449,9 +450,6 @@ function StatusSection({
           </Alert>
         ) : (
           <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <StatusField label="state">
-              {check.enabled ? "enabled" : "paused"}
-            </StatusField>
             <StatusField label="interval">
               {frequencyLabel(check.frequencyMs)}
             </StatusField>
@@ -497,29 +495,10 @@ function StatusField({
 }
 
 /**
- * The Grafana source's own 24-hour numbers, inline in its expanded body: the
- * reader sees this producer's total, latency, status and device mix without
- * first navigating the shared table to a filtered view.
+ * The Grafana source's own controls, inline in its expanded body. The card no
+ * longer prints a 24-hour total: a scope's total renders once, in the activity
+ * surface, so the same number cannot be stated twice with two scopes.
  */
-function SourceStatsSection({ stats }: { stats: StatsView }) {
-  return (
-    <section
-      data-testid="email-control-grafana-stats"
-      className="grid gap-4"
-      aria-labelledby="email-grafana-stats-heading"
-    >
-      <h4
-        id="email-grafana-stats-heading"
-        className="text-muted-foreground flex items-center gap-2 font-mono text-xs"
-      >
-        <Clock className="size-3.5" aria-hidden />
-        Last 24 hours
-      </h4>
-      <StatsBlock stats={stats} />
-    </section>
-  );
-}
-
 function SaveSubmitButton({ disabled = false }: { disabled?: boolean }) {
   const { pending } = useFormStatus();
   return (
@@ -755,9 +734,8 @@ function ControlsForm({
             {check?.enabled ? "Pause check" : "Resume check"}
           </LoadingButton>
           <span className="text-muted-foreground text-sm">
-            {check?.enabled
-              ? "Stops Grafana from running this check; the saved settings stay."
-              : "Starts the check again with its saved interval and probes."}
+            A check that is paused stops running; its saved interval and probes
+            stay as they are, and resuming uses them.
           </span>
         </form>
 
@@ -842,27 +820,27 @@ function ControlsForm({
 }
 
 /**
- * The 24-hour counts, in the shape both surfaces use: one block of labelled
- * values and badges. The Grafana card renders it as its own inline stats and
- * the shared table renders it above the rows, so the numbers cannot drift into
- * two visual languages.
+ * The 24-hour counts for the one scope the activity surface is narrowed to, in
+ * one block: the scope's total, latency, status and device mix. The card body
+ * no longer prints a second copy, so this is the only place a scope's total is
+ * stated.
  */
-function StatsBlock({ stats }: { stats: StatsView }) {
+function StatsBlock({ totals }: { totals: WindowTotals }) {
   return (
     <dl className="grid gap-4 sm:grid-cols-2">
-      <StatusField label="24h total">{stats.total}</StatusField>
+      <StatusField label="24h total">{totals.total}</StatusField>
       <StatusField label="avg ms">
-        {stats.avgMs === null ? "—" : stats.avgMs}
+        {totals.avgMs === null ? "—" : totals.avgMs}
       </StatusField>
       <div className="sm:col-span-2">
         <dt className="text-muted-foreground font-mono text-xs">by status</dt>
         <dd className="mt-1 flex flex-wrap gap-2">
-          {stats.byStatus.length === 0 ? (
+          {totals.byStatus.length === 0 ? (
             <span className="text-muted-foreground text-sm">
               No clicks in the window.
             </span>
           ) : (
-            stats.byStatus.map((row) => (
+            totals.byStatus.map((row) => (
               <Badge
                 key={row.status === null ? "none" : row.status}
                 variant={statusBadgeVariant(row.status)}
@@ -874,23 +852,17 @@ function StatsBlock({ stats }: { stats: StatsView }) {
           )}
         </dd>
       </div>
-      {stats.byDevice === undefined ? null : (
+      {totals.byDevice.length === 0 ? null : (
         <div className="sm:col-span-2">
           <dt className="text-muted-foreground font-mono text-xs">
             by device
           </dt>
           <dd className="mt-1 flex flex-wrap gap-2">
-            {stats.byDevice.length === 0 ? (
-              <span className="text-muted-foreground text-sm">
-                No clicks in the window.
-              </span>
-            ) : (
-              stats.byDevice.map((row) => (
-                <Badge key={row.device ?? "unknown"} variant="outline">
-                  {row.device ?? "no device"} · {row.count}
-                </Badge>
-              ))
-            )}
+            {totals.byDevice.map((row) => (
+              <Badge key={row.device ?? "unknown"} variant="outline">
+                {row.device ?? "no device"} · {row.count}
+              </Badge>
+            ))}
           </dd>
         </div>
       )}
@@ -913,18 +885,19 @@ function StatsBlock({ stats }: { stats: StatsView }) {
  * them — so a collapsed card never hides volume or a failure.
  */
 export function ClickSurface({
-  stats,
+  totals,
   clicks,
   sources,
 }: {
-  stats: StatsView;
+  /** The selected scope's 24-hour numbers, from `ConsoleState`. */
+  totals: WindowTotals;
   clicks: ClickRowView[];
   sources: ClickSourceChipView[];
 }) {
   const active = sources.find((chip) => chip.active) ?? null;
   // "All" is the absence of a producer, not a label worth repeating in prose.
   const narrowed = active !== null && active.producer !== null;
-  const health = worstHealth(stats.byStatus);
+  const health = worstHealth(totals.byStatus);
   const { open, onOpenChange } = useCardDisclosure("email-control-analytics");
 
   return (
@@ -952,7 +925,7 @@ export function ClickSurface({
           <CardAction>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="outline" data-testid="email-clicks-total">
-                {stats.total} clicks
+                {totals.total} clicks
               </Badge>
               <Badge variant={health.variant} data-testid="email-clicks-health">
                 {health.label}
@@ -981,7 +954,7 @@ export function ClickSurface({
               ))}
             </nav>
 
-            <StatsBlock stats={stats} />
+            <StatsBlock totals={totals} />
 
             {clicks.length === 0 ? (
               <p className="text-muted-foreground text-sm">
@@ -1154,7 +1127,6 @@ export function AffiliateControlPanel({
         }}
       >
         <StatusSection check={check} checkError={checkError} />
-        <SourceStatsSection stats={stats} />
         <ControlsSection
           check={check}
           probes={probes}

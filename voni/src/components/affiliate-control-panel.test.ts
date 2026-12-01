@@ -137,16 +137,48 @@ test("the shared click table filters by link chips, not client state", () => {
   assert.doesNotMatch(panel, /<Tabs/);
 });
 
-test("the Grafana card prints its own 24-hour numbers when expanded", () => {
-  assert.match(panel, /<SourceStatsSection stats=\{stats\} \/>/);
-  assert.match(panel, /data-testid="email-control-grafana-stats"/);
-  // Both surfaces read the same block, so the card and the table cannot show
-  // two different visual languages for the same counts.
+test("the Grafana card states no 24-hour total of its own", () => {
+  // Ticket 13. The card used to print its own "Last 24 hours" block, a second
+  // total beside the console's scoped one. A scope's total now renders once, in
+  // the activity header, from the derived state — so the card body carries the
+  // check's facts and controls only.
+  assert.doesNotMatch(panel, /<SourceStatsSection/);
+  assert.doesNotMatch(panel, /data-testid="email-control-grafana-stats"/);
   assert.equal(
-    panel.split("<StatsBlock stats={stats} />").length - 1,
-    2,
-    "the card's inline stats and the shared table share one block",
+    panel.split('label="24h total"').length - 1,
+    1,
+    'one "24h total" label: the scope block in the activity surface',
   );
+  // The activity surface reads the derived totals, not a card-local aggregate.
+  assert.match(
+    panel,
+    /export function ClickSurface\(\{\s*totals,/,
+    "the shared surface takes the derived window totals",
+  );
+  assert.match(panel, /\{totals\.total\} clicks/);
+  assert.match(panel, /<StatsBlock totals=\{totals\} \/>/);
+  assert.equal(
+    panel.split("<StatsBlock").length - 1,
+    1,
+    "one totals block, in the one surface that shows a scope",
+  );
+});
+
+test("the Grafana card shows its enabled state once", () => {
+  // Ticket 13. `state` was a second enabled indicator beside the header badge,
+  // and the toggle's surrounding sentence repeated it a third time.
+  assert.doesNotMatch(
+    panel,
+    /<StatusField label="state">/,
+    "the body does not restate the header's enabled badge",
+  );
+  assert.match(
+    panel,
+    /status:\s*\n?\s*check === null\s*\n?\s*\?\s*\{ label: "Unavailable", variant: "destructive" \}/,
+    "the header badge is the one enabled indicator",
+  );
+  assert.doesNotMatch(panel, /"Stops Grafana from running this check/);
+  assert.doesNotMatch(panel, /"Starts the check again with its saved interval/);
 });
 
 test("save, toggle and one-off results are toasts only", () => {
@@ -244,7 +276,7 @@ test("a collapsed clicks card still shows the volume and the worst health", () =
   assert.ok(contentAt > 0, "the card has a foldable body");
 
   for (const [fact, label] of [
-    ["{stats.total} clicks", "the total clicks"],
+    ["{totals.total} clicks", "the total clicks"],
     ["health.label", "the worst health label"],
   ] as const) {
     const at = surface.indexOf(fact);

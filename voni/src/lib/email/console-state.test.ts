@@ -325,6 +325,60 @@ test("volume is computed once, and is the number the pace basis names", () => {
   assert.match(state.volume.basis, /GitHub/);
 });
 
+test("a disabled source contributes zero, and never makes the total unavailable", () => {
+  // Ticket 13. "Off" is not "unknown": the source's own rate is 0, the other
+  // source's figure still makes up the total, and nothing renders a gap.
+  const state = deriveConsoleState(
+    rows({ github: config({ enabled: false }) }),
+  );
+
+  assert.equal(state.sources.github.state, "disabled");
+  assert.equal(
+    state.sources.github.clicksPerDay,
+    0,
+    "a disabled source sends nothing; it is not a missing read",
+  );
+  assert.equal(state.sources.grafana.state, "enabled");
+  assert.equal(
+    state.volume.clicksPerDay,
+    state.sources.grafana.clicksPerDay,
+    "the total is the enabled source's figure",
+  );
+  assert.doesNotMatch(
+    state.volume.basis,
+    /could not be read/,
+    "a disabled source is not reported as a gap",
+  );
+  assert.match(state.volume.basis, /0 from the GitHub schedule/);
+});
+
+test("an unreadable Grafana check reads as unavailable, never as zero", () => {
+  const state = deriveConsoleState(
+    rows({
+      grafanaCheck: null,
+      github: config({ enabled: true }),
+    }),
+  );
+
+  assert.equal(state.sources.grafana.state, "unavailable");
+  assert.equal(
+    state.sources.grafana.clicksPerDay,
+    null,
+    "a rate nobody could read is null, not 0",
+  );
+  assert.notEqual(state.sources.grafana.clicksPerDay, 0);
+  assert.equal(
+    state.volume.clicksPerDay,
+    state.sources.github.clicksPerDay,
+    "the total falls back to the source that could be read",
+  );
+  assert.match(
+    state.volume.basis,
+    /Grafana's check could not be read/,
+    "the sentence names the gap rather than silently dropping it",
+  );
+});
+
 test("a Grafana read that failed names the gap instead of counting it as zero", () => {
   const state = deriveConsoleState(
     rows({

@@ -443,7 +443,6 @@ async function EmailControlData({
           targets={state.targets.rows}
           activeCount={state.targets.activeCount}
           volume={state.volume}
-          sources={state.sources}
           addTarget={addTarget}
           toggleTarget={toggleTarget}
           removeTarget={removeTarget}
@@ -535,7 +534,7 @@ async function EmailControlData({
         </h2>
         <LivePanel initial={live} />
         <ClickSurface
-          stats={state.clicks.totals}
+          totals={state.clicks.totals}
           clicks={state.clicks.rows}
           sources={sourceChips}
         />

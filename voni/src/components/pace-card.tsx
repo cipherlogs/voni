@@ -4,7 +4,6 @@ import { useActionState, useState } from "react";
 import { Gauge } from "lucide-react";
 import { useActionToast } from "@/components/action-feedback";
 import { LoadingButton } from "@/components/loading-button";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -109,9 +108,6 @@ export function PaceCard({
             </span>
             Clicks per day
           </CardTitle>
-          <Badge variant={settings?.enabled ? "secondary" : "outline"}>
-            {settings?.enabled ? "Running" : "Paused"}
-          </Badge>
         </div>
         <p className="text-muted-foreground text-sm">
           Set the rate you want; the app turns it into the schedule the runners

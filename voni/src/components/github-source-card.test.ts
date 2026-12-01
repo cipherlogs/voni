@@ -106,14 +106,49 @@ test("honest states: a never-run pass and a disabled source are words, not zeroe
   );
   assert.match(
     card,
-    /This source is disabled\. Nothing clicks from GitHub/,
-    "the disabled body explains the state in a sentence",
-  );
-  assert.match(
-    card,
     /This source has no configuration row yet/,
     "a missing config row is said in words too",
   );
+});
+
+test("the enabled state is stated once: one header indicator, no second badge or body", () => {
+  // Ticket 13. The header used to carry two identical outline badges — the
+  // status badge and a health badge that repeated "Disabled" — plus a body
+  // paragraph saying it again. One source, one enabled indicator.
+  assert.equal(
+    (card.match(/label: "Disabled"/g) ?? []).length,
+    1,
+    "the word Disabled labels exactly one indicator, in the header status",
+  );
+  assert.match(
+    card,
+    /status: !configured[\s\S]*?\{ label: "Disabled", variant: "outline" \}/,
+    "the header status is the one enabled indicator",
+  );
+  assert.doesNotMatch(
+    card,
+    /data-testid="email-github-disabled"/,
+    "no body paragraph restates the disabled state",
+  );
+  assert.doesNotMatch(
+    card,
+    /This source is disabled\. Nothing clicks from GitHub/,
+    "the disabled sentence is gone",
+  );
+  assert.doesNotMatch(
+    functionBody(card, "worstHealth"),
+    /"Disabled"|!enabled/,
+    "health describes the runs, not the switch",
+  );
+  assert.match(
+    card,
+    /!enabled\s*\n?\s*\?\s*\{ label: "Not scheduled", variant: "outline" \}/,
+    "a disabled source's runs are not scheduled, said once as health",
+  );
+  // The toggle keeps a sentence that is true in both states instead of
+  // prefixing it with "Enabled:"/"Disabled:".
+  assert.doesNotMatch(card, /"Enabled: the ticker/);
+  assert.doesNotMatch(card, /"Disabled: nothing is dispatched/);
 });
 
 test("controls arrive as props and no server action is imported", () => {
@@ -152,22 +187,19 @@ test("volume is the one formula from the schedule domain", () => {
   assert.doesNotMatch(card, /@\/lib\/email\/volume/);
 });
 
-test("worst-OS status follows disabled, outside, never, stale, live", () => {
+test("worst-OS status follows outside, never, stale, live", () => {
   const worst = functionBody(card, "worstHealth");
 
-  const disabledAt = worst.indexOf("!enabled");
   const outsideAt = worst.indexOf("outsideWindow");
   const neverAt = worst.indexOf('includes("never")');
   const staleAt = worst.indexOf('includes("stale")');
   const liveAt = worst.indexOf('"Live"');
 
-  assert.ok(disabledAt >= 0, "disabled is handled");
-  assert.ok(outsideAt > disabledAt, "outside hours is checked after disabled");
+  assert.ok(outsideAt >= 0, "outside hours is handled");
   assert.ok(neverAt > outsideAt, "never-run is checked after outside hours");
   assert.ok(staleAt > neverAt, "stale is checked after never-run");
   assert.ok(liveAt > staleAt, "live is the fallback");
 
-  assert.match(worst, /label: "Disabled"/);
   assert.match(worst, /label: "Outside active hours"/);
   assert.match(worst, /label: "Never run"/);
   assert.match(worst, /label: "Stale"/);
