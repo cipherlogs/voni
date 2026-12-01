@@ -107,6 +107,64 @@ test("the ADR index lists the explicit pool start/stop record", () => {
   }
 });
 
+/**
+ * The pool's one-session-per-exit record is the law the rewrite keeps, so the
+ * index must list it above the Start/Stop record and the three properties a
+ * future implementer could quietly undo — one live exit per session, five exits
+ * as five sessions, and a good release that spends nothing — must stay stated
+ * beside the probe that measured them.
+ */
+const ONE_SESSION_PER_EXIT = "0016-one-session-per-live-exit.md";
+
+test("the ADR index lists the one-session-per-exit record above Start/Stop", () => {
+  const index = readRecord("README.md");
+  const created = index.indexOf(ONE_SESSION_PER_EXIT);
+  assert.ok(created !== -1, "the index points at the one-session-per-exit ADR");
+
+  const startStop = index.indexOf("0017-the-pool-is-started-and-stopped-explicitly.md");
+  assert.ok(startStop !== -1, "the index still points at the Start/Stop ADR");
+  assert.ok(created < startStop, "and lists 0016 above 0017");
+  assert.doesNotMatch(
+    index,
+    /ADR-0016 is reserved/i,
+    "the index no longer reserves the number for a future record",
+  );
+});
+
+test("ADR-0016 states one session per live exit and five exits as five sessions", () => {
+  const record = readRecord(ONE_SESSION_PER_EXIT);
+  assert.match(
+    record,
+    /one Tuxler session owns exactly\s+one live exit/i,
+    "the per-session law",
+  );
+  assert.match(record, /five exits are five sessions/i, "five means five sessions");
+  assert.match(record, /POOL_LIVE_EXITS = 1/, "the per-session ceiling is named and kept");
+});
+
+test("ADR-0016 makes a good release free and cites the probe", () => {
+  const record = readRecord(ONE_SESSION_PER_EXIT);
+  assert.match(
+    record,
+    /released?[- ]good exit returns to\s+ready[^.]*no change/i,
+    "a good release spends no change",
+  );
+  assert.match(record, /five-exit-probe\.md/, "links the probe measurement");
+  assert.match(record, /five-exit-probe-raw\.md/, "links the raw output");
+  assert.match(record, /ECONNRESET/, "names the failure the probe did not see");
+  assert.match(record, /60[- ]s|60 seconds?/i, "holds the exits past sixty seconds");
+});
+
+test("ADR-0016 supersedes the one-session law, keeping only its per-session half", () => {
+  const record = readRecord(ONE_SESSION_PER_EXIT);
+  assert.match(record, /supersedes/i, "the earlier law is superseded, not edited away");
+  assert.match(
+    record,
+    /cap on the pool/i,
+    "and names what stopped being true: the cap on the pool",
+  );
+});
+
 test("ADR-0017 holds a stopped pool stopped, on the source row", () => {
   const record = readRecord("0017-the-pool-is-started-and-stopped-explicitly.md");
   assert.match(record, /Start dispatches a pool-only run\s+per operating system/i, "Start is stated");

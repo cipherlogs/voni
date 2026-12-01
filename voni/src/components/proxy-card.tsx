@@ -40,6 +40,11 @@ import {
   type ProxySettings,
   type ProxyStatus,
 } from "@/lib/email/proxy-policy";
+import {
+  effectivePoolLimit,
+  poolLimitGap,
+  reportedPoolLimit,
+} from "@/lib/email/pool-limit";
 
 /**
  * The Tuxler exit layer, before it is trusted with traffic.
@@ -53,7 +58,9 @@ import {
  * three different headlines rather than one "unavailable" — a dead client, a
  * thin pool and a spent bucket send the operator to three different places.
  * The badge, the pool depth and (when there is one) the failure headline stay
- * in the header, so folding the card never hides how the pool is doing.
+ * in the header, so folding the card never hides how the pool is doing. The
+ * depth is counted against the limit the pool reports, not the saved target, so
+ * the header cannot promise five exits while the pool holds one.
  *
  * The form is deliberately small. Country is not a control: the client refuses
  * any exit that is not US, so a dropdown would offer answers the system would
@@ -101,7 +108,13 @@ export function ProxyCard({ settings, health, now, action }: ProxyCardProps) {
     successTitle: "Proxy saved",
   });
 
-  const verdict = describeProxyHealth(health, settings.poolTarget);
+  // One limit, chosen once: the smaller of the saved target and what the pool
+  // reports it can hold. The verdict and the header both read this, so the card
+  // cannot promise five while the pool holds one. `poolLimitGap` is not null
+  // only when the pool itself is the reason the number is smaller.
+  const limit = effectivePoolLimit(settings.poolTarget, reportedPoolLimit(health));
+  const gap = poolLimitGap(limit);
+  const verdict = describeProxyHealth(health, settings.poolTarget, limit.limit);
   const reported = health.state === "reported" ? health.health : null;
   const stored =
     health.state === "reported" && health.source === "report" ? health : null;
@@ -145,7 +158,10 @@ export function ProxyCard({ settings, health, now, action }: ProxyCardProps) {
                 <span className="text-foreground font-medium">
                   {exits.length}
                 </span>{" "}
-                of {settings.poolTarget} exits ready
+                of {limit.limit} exits ready
+                {gap === null ? null : (
+                  <span data-testid="email-proxy-limit-gap"> · {gap}</span>
+                )}
               </span>
               <Badge
                 variant={stale ? "secondary" : STATUS_VARIANT[verdict.status]}
