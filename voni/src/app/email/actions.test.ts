@@ -1611,3 +1611,66 @@ test("restart is inline and bounded, with no job row", () => {
     "the one sequence is the bounded wait; nothing is scheduled after it",
   );
 });
+
+// --- Stop: the pool is held explicitly (ADR-0017) ---
+
+test("Stop gates inside its body before it reaches GitHub", () => {
+  const body = fnBody("stopPool");
+  assert.match(
+    body,
+    /if \(!\(await requirePageUnlock\(\)\)\) return \{ ok: false, error: LOCKED\.error \};/,
+    "a locked request never asks GitHub to cancel anything",
+  );
+  assert.ok(
+    body.indexOf("requirePageUnlock()") < body.indexOf("stopPoolRuns()"),
+    "authorisation happens before the cancel",
+  );
+});
+
+test("Stop delegates to the tested sequence, with the real dependencies", () => {
+  const stop = fnBody("stopPool");
+  assert.match(stop, /runPoolStop\(\{/);
+  assert.match(stop, /stopRuns: \(\) => stopPoolRuns\(\)/, "the three cancels stay in one call");
+  assert.match(stop, /store: poolHoldStore/, "the hold goes through the source row");
+  assert.doesNotMatch(stop, /formData\.get/, "Stop reads no field: it acts on all three systems");
+});
+
+test("the hold is written through the one source-config boundary", () => {
+  assert.match(
+    source,
+    /const poolHoldStore: PoolControlStore = \{\s*saveHolds: \(oses\) => saveSourceHolds\(GITHUB_SOURCE_PRODUCER, oses\),?\s*\};/,
+    "one store, the same row the scheduler reads",
+  );
+  assert.match(
+    source,
+    /import \{[\s\S]*?saveSourceHolds,[\s\S]*?\} from "@\/lib\/email\/source-config";/,
+  );
+  assert.doesNotMatch(
+    fnBody("stopPool"),
+    /await db\b|insertJob|createJob|jobId|enqueue/,
+    "one bounded call, no job row and no direct database access",
+  );
+});
+
+test("Stop revalidates only when the row actually moved", () => {
+  const stop = fnBody("stopPool");
+  assert.match(
+    stop,
+    /if \(result\.held\.length > 0\) revalidatePath\("\/email"\);/,
+    "a written hold is a row change, even when a cancel did not confirm",
+  );
+  assert.equal((stop.match(/revalidatePath\("\/email"\)/g) ?? []).length, 1);
+});
+
+test("the pool result is typed per system, so no component re-derives a sentence", () => {
+  assert.match(
+    source,
+    /export type PoolControlState = \{[\s\S]*?systems\?: PoolSystemOutcome\[\];[\s\S]*?held\?: PoolStopResult\["held"\];/,
+    "the module's per-system outcome is carried through untouched",
+  );
+  assert.doesNotMatch(
+    fnBody("stopPool"),
+    /systems: \[|label: "/,
+    "the action composes no per-system word of its own",
+  );
+});

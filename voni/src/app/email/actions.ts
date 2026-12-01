@@ -22,6 +22,7 @@ import {
   GITHUB_SOURCE_PRODUCER,
   readSourceConfig,
   recordSourceDispatch,
+  saveSourceHolds,
   saveSourceSchedule,
   setSourceEnabled,
 } from "@/lib/email/source-config";
@@ -40,7 +41,14 @@ import { describePace, planPace } from "@/lib/email/pace";
 import {
   cancelBrowserCheckRuns,
   dispatchBrowserCheck,
+  stopPoolRuns,
 } from "@/lib/github/dispatch";
+import {
+  stopPool as runPoolStop,
+  type PoolControlStore,
+  type PoolStopResult,
+  type PoolSystemOutcome,
+} from "@/lib/email/pool-control";
 import { restartSegment } from "@/lib/github/restart";
 import { currentRotation, saveRotationSetting } from "@/lib/email/rotation";
 import { saveRotationMode } from "@/lib/email/rotation-save";
@@ -1339,6 +1347,63 @@ export async function restartGithubSegment(
     message: result.message,
     runUrl: result.runUrl,
   };
+}
+
+/**
+ * What the Stop control returns.
+ *
+ * The work is done by `@/lib/email/pool-control` with its dependencies
+ * injected, so the per-system outcome is shaped there once and the card renders
+ * it without writing a sentence of its own.
+ */
+export type PoolControlState = {
+  ok: boolean;
+  message?: string;
+  warning?: string;
+  error?: string;
+  /** One entry per system, in `RUNNER_OSES` order. */
+  systems?: PoolSystemOutcome[];
+  /** The holds actually written. */
+  held?: PoolStopResult["held"];
+};
+
+/**
+ * The store the Stop control writes through: the source row's hold.
+ *
+ * It is the same boundary the scheduler reads, so a Stop is visible to the next
+ * tick without a second opinion about what "stopped" means.
+ */
+const poolHoldStore: PoolControlStore = {
+  saveHolds: (oses) => saveSourceHolds(GITHUB_SOURCE_PRODUCER, oses),
+};
+
+/**
+ * Stop exits: cancel every runner, then hold every runner.
+ *
+ * Both halves live in the module so the hold cannot be skipped when a cancel
+ * only half-confirmed. This body is the public edge: the page grant, the one
+ * bounded call, and the revalidation that makes the card read the row the stop
+ * just wrote. No job row — ADR-0017 keeps Stop inside one request.
+ */
+export async function stopPool(
+  _previous: PoolControlState,
+  _formData: FormData,
+): Promise<PoolControlState> {
+  // Neither the previous state nor the body is read: Stop is one act over the
+  // three systems every source runs on.
+  void _previous;
+  void _formData;
+  if (!(await requirePageUnlock())) return { ok: false, error: LOCKED.error };
+
+  const result = await runPoolStop({
+    stopRuns: () => stopPoolRuns(),
+    store: poolHoldStore,
+  });
+
+  // A hold written is a row change, so the header must re-read it — even when a
+  // cancel did not confirm, because the hold is what the operator now sees.
+  if (result.held.length > 0) revalidatePath("/email");
+  return result;
 }
 
 /**

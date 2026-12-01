@@ -138,3 +138,90 @@ test("the page reads the report-aware health and passes the request clock", () =
   assert.match(page, /readProxyHealthOrReport\(\)/);
   assert.match(page, /now=\{now\}/, "one clock decides every age on the card");
 });
+
+/**
+ * Ticket 08: Stop.
+ *
+ * Read as source, like the rest of this file: what must survive an edit is that
+ * a hold renders as **Stopped** rather than as Live-then-Stale, that Stop keeps
+ * per-system pending state and results, and that an unconfirmed stop is never
+ * printed with the word "Stopped".
+ */
+test("a held pool reads Stopped, which is not Live and not a crash", () => {
+  assert.match(
+    card,
+    /const stopped = RUNNER_OSES\.every\(\(os\) => stoppedOses\.includes\(os\)\)/,
+    "the header's stop is the hold the row carries, for every system",
+  );
+  assert.match(
+    card,
+    /\{stopped\s*\?\s*"Stopped"\s*:/,
+    "the badge says Stopped before it says Stale or a verdict",
+  );
+  assert.ok(
+    card.indexOf('"Stopped"') < card.indexOf('"Stale report"'),
+    "a stop outranks a stale report in the same badge",
+  );
+  assert.match(card, /Stopped: nothing dispatches the exits until Start\./);
+  assert.match(
+    card,
+    /Before the stop: /,
+    "the last report's count is not presented as the pool's current state",
+  );
+  assert.match(page, /stoppedOses=\{githubConfig\?\.stoppedOses \?\? \[\]\}/);
+});
+
+test("Stop is one control with its own pending state, not a shared flag", () => {
+  assert.equal(
+    (card.match(/useActionState\(stopPool, INITIAL_POOL\)/g) ?? []).length,
+    1,
+    "Stop owns its action state",
+  );
+  assert.match(card, /pending=\{stopping\}/);
+  assert.match(card, /pendingText="Stopping…"/);
+  assert.match(card, /<LoadingButton/);
+  assert.match(card, />\s*Stop exits\s*</);
+  assert.doesNotMatch(
+    card,
+    /const \[poolState, poolAction, poolPending\]/,
+    "one shared flag over the controls is the pattern this replaces",
+  );
+});
+
+test("pending and result are shown per system, never as one shared word", () => {
+  assert.match(
+    card,
+    /RUNNER_OSES\.map\(\(os\) => \{/,
+    "one row per operating system",
+  );
+  assert.match(card, /data-testid=\{`\$\{testId\}-\$\{os\}`\}/);
+  assert.match(
+    card,
+    /pending \? pendingText : \(system\?\.label \?\? "Not reached"\)/,
+    "each row says what is happening to that system",
+  );
+  assert.match(
+    card,
+    /system\.detail/,
+    "the action's own sentence per system, not one re-derived here",
+  );
+  assert.match(card, /systems=\{state\.systems\}/, "Stop renders its per-system outcomes");
+});
+
+test("the outcome is a toast; only a blocking refusal gets an inline Alert", () => {
+  assert.match(card, /useActionToast\(feedback, titles\.error/);
+  assert.match(card, /successTitle: titles\.success/);
+  assert.match(card, /warningTitle: titles\.warning/);
+  assert.match(card, /warning: "Stop requested, still cancelling"/);
+  assert.match(
+    card,
+    /function isBlockingRefusal\(state: PoolControlState\): boolean \{[\s\S]*?typeof state\.error === "string"[\s\S]*?\(state\.systems\?\.length \?\? 0\) === 0/,
+    "an Alert is for a refusal no retry can fix inside the request",
+  );
+  assert.match(
+    card,
+    /\(blocking \? \{ ok: false \} : state\)/,
+    "the same sentence is never shown twice: the toast yields to the Alert",
+  );
+  assert.match(card, /data-testid="email-proxy-stop-error"/);
+});

@@ -31,6 +31,7 @@ import {
   saveProxy,
   saveRotation,
   setGithubSourceEnabled,
+  stopPool,
   toggleTarget,
 } from "@/app/email/actions";
 import { US_ZONES } from "@/lib/burst/plan";
@@ -496,6 +497,11 @@ async function EmailControlData({
         health={proxyHealth}
         now={now}
         action={saveProxy}
+        // Ticket 08: the header reads the hold the row carries, so a stopped
+        // pool reads Stopped instead of Live-then-Stale. The GitHub source owns
+        // the pool's runs today; an absent row is "nothing is held".
+        stoppedOses={githubConfig?.stoppedOses ?? []}
+        stopPool={stopPool}
       />
       <section className="grid gap-6" aria-labelledby="email-sources-heading">
         <h2
