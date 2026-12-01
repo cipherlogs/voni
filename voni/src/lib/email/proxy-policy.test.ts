@@ -189,6 +189,20 @@ test("the action gates first, refuses a non-US country and a bad target before w
   assert.match(save, /revalidatePath\("\/email"\)/, "a save refreshes the card and the pool read");
 });
 
+test("the save receipt names the saved request and the effective limit, never a bare five", () => {
+  const save = fnBody(actionsSource, "saveProxy");
+
+  assert.doesNotMatch(
+    save,
+    /The pool holds \$\{poolTarget\} US exits/,
+    "the receipt stops claiming an exit count the pool may not hold",
+  );
+  assert.match(save, /readEffectivePoolLimit\(poolTarget\)/, "the receipt reads the one helper");
+  assert.match(save, /poolLimitGap\(/, "a pool below the request is named in the receipt");
+  assert.match(save, /limit\.requested/, "the request is still named");
+  assert.match(save, /limit\.limit/, "and so is the limit that answers it");
+});
+
 test("the settings live on the one console row, and the write never trusts a submitted country", () => {
   const table = schemaSource.slice(
     schemaSource.indexOf('emailSettings = pgTable("email_settings"'),
