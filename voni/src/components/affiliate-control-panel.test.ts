@@ -42,8 +42,9 @@ test("the click table shows the User-Agent it already stores", () => {
   // Every row has a UA in Postgres and in the query, but the table only offered
   // it as a tooltip on the Device cell, so the panel read as "no UA recorded"
   // while 7,317 rows carried one. A stored value with no column is invisible.
-  assert.match(panel, /<th[^>]*>User-Agent<\/th>/);
-  assert.match(panel, /\{click\.userAgent \?\? "—"\}/);
+  assert.match(panel, /case "userAgent":/);
+  assert.match(panel, /return click\.userAgent \?\? "—";/);
+  assert.match(panel, /\{column\.label\}/, "the header is the column's label");
 });
 
 test("the Grafana card no longer chooses the rotation mode", () => {
@@ -201,6 +202,94 @@ test("the volume chart fills its card from one set of bars", () => {
     "the preview reads the selected bar instead of summing again",
   );
   assert.match(panel, /className="grid w-full gap-2"/, "the chart uses its width");
+});
+
+test("the activity table picks its columns per scope instead of fixing ten", () => {
+  const surface = clickSurface();
+
+  assert.match(
+    surface,
+    /clickTableColumns\(/,
+    "the columns come from the scope's own shape",
+  );
+  assert.doesNotMatch(
+    surface,
+    /<th[^>]*>Final host<\/th>/,
+    "no hand-written ten-column header can drift from the scope",
+  );
+  // The cells are chosen by column id, so a dropped column is dropped in both
+  // the head and every row at once.
+  assert.match(surface, /columns\.map\(/);
+  assert.match(surface, /switch \(column\.id\)|column\.id ===/);
+});
+
+test("an absent status reads 'not recorded', never an empty pill", () => {
+  assert.match(panel, />\s*not recorded\s*</);
+  assert.doesNotMatch(
+    panel,
+    /\{click\.status \?\? "—"\}/,
+    "a missing status is not an em dash in a status pill",
+  );
+});
+
+test("an absent exit keeps the repo's own words", () => {
+  assert.match(
+    panel,
+    /describeClickExit\(click\)/,
+    "Grafana and manual rows explain the absence with the shared attribution",
+  );
+});
+
+test("older clicks are reachable through a server-side page link", () => {
+  const surface = clickSurface();
+  assert.match(surface, /newerHref/);
+  assert.match(surface, /olderHref/);
+  assert.match(surface, /data-testid="email-clicks-older"/);
+  assert.match(surface, /data-testid="email-clicks-newer"/);
+  assert.match(surface, /Page \{page\}/);
+  assert.match(
+    surface,
+    /<Link href=\{olderHref\} \/>/,
+    "the Older control is a real link, not client state",
+  );
+});
+
+test("failure reasons are grouped once, for the scope being shown", () => {
+  const surface = clickSurface();
+  assert.match(surface, /\{failures\.map\(/, "the derived groups render");
+  assert.match(surface, /failureWords\(failure\.reason\)/, "in operator words");
+  assert.match(surface, /× \{failure\.count\}/, "with each group's count once");
+
+  const live = readFileSync(
+    new URL("./live-panel.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    live,
+    /email-live-failures|Failures · last 24 hours/,
+    "the live panel no longer repeats the failure list beside the scope's",
+  );
+});
+
+test("the table scrolls at 390 px with a visible hint, inside the card", () => {
+  const surface = clickSurface();
+  assert.match(
+    surface,
+    /data-testid="email-clicks-scroll"/,
+    "the table has its own scroller",
+  );
+  assert.match(surface, /overflow-x-auto/);
+  assert.match(
+    surface,
+    /data-testid="email-clicks-scroll-hint"/,
+    "a phone-sized view is told it can scroll",
+  );
+  assert.match(surface, /sm:hidden/, "the hint is for the narrow viewport");
+  assert.match(
+    surface,
+    /<table className="w-full min-w-max text-sm">/,
+    "the table keeps its width and lets the scroller move it",
+  );
 });
 
 test("save, toggle and one-off results are toasts only", () => {

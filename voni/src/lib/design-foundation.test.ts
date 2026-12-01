@@ -154,6 +154,10 @@ test("inline style objects survive only as listed dynamic exceptions", () => {
       // follows the theme without a presentation attribute (animated mark
       // uses the CSS class per the Chromium note in globals.css).
       if (rel === join("components", "voni-logo.tsx")) return;
+      // Email volume chart: a bar's width is data — clicks/day at one interval
+      // — so no static class or token can express it. The colour and height
+      // still come from the theme.
+      if (rel === join("components", "affiliate-control-panel.tsx")) return;
       hits.push(`${full}:${idx + 1}:${line.trim().slice(0, 140)}`);
     });
   }

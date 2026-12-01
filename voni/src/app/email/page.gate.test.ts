@@ -468,8 +468,8 @@ test("the source filter is resolved in the request-time data boundary", () => {
   );
   assert.match(
     data,
-    /listAffiliateClicks\(PAGE_CLICK_LIMIT, selectedSource \?\? undefined\)/,
-    "the table query is the resolved filter, not the raw query string",
+    /listAffiliateClicks\(PAGE_CLICK_LIMIT \+ 1, selectedSource \?\? undefined, page\)/,
+    "the table query is the resolved filter and page, not the raw query string",
   );
   assert.match(data, /clickSourceChips\(selectedSource\)/);
   assert.match(data, /sources=\{sourceChips\}/);

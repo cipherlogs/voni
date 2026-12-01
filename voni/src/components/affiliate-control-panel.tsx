@@ -23,14 +23,24 @@ import {
 import { formatCount, useActionToast } from "@/components/action-feedback";
 import { LoadingButton } from "@/components/loading-button";
 import { describeClickExit } from "@/lib/email/click-exit";
-import type { ClickProxyKind } from "@/lib/email/click-report";
-import type { WindowTotals } from "@/lib/email/console-state";
+import type { ClickProducer } from "@/lib/email/click-report";
+import {
+  clickTableColumns,
+  type ClickTableColumnId,
+} from "@/lib/email/clicks";
+import type {
+  ClickRow,
+  FailureView,
+  WindowTotals,
+} from "@/lib/email/console-state";
+import { failureWords } from "@/lib/email/proxy-policy";
 import {
   SourceCard,
   type SourceCardSummary,
 } from "@/components/source-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useCardDisclosure } from "@/components/card-disclosure";
 import { CollapsibleCardTitle } from "@/components/collapsible-card-title";
 import {
@@ -135,34 +145,13 @@ export type StatsView = {
   byDevice?: { device: string | null; count: number }[];
 };
 
-export type ClickRowView = {
-  id: string;
-  ranAt: string;
-  target: string;
-  source: string | null;
-  status: number | null;
-  ms: number | null;
-  finalUrl: string | null;
-  /** The identity the visit presented; absent on rows written before it was kept. */
-  userAgent?: string | null;
-  device?: string | null;
-  browser?: string | null;
-  /** The exit the click left from, for rows written after the pool existed. */
-  exitIp?: string | null;
-  exitCountry?: string | null;
-  exitAsn?: string | null;
-  proxyKind?: ClickProxyKind | null;
-  /** Why no page was opened, for a click that failed before a browser started. */
-  failureReason?: string | null;
-};
-
 /** The view shape of one `?source=` chip, built by the page's data boundary. */
 export type ClickSourceChipView = {
   /** The `?source=` value this chip links to. */
   value: string;
   label: string;
   /** The producer this chip narrows to; null for All. */
-  producer: string | null;
+  producer: ClickProducer | null;
   /** The link itself, so the panel never has to reconstruct the contract. */
   href: string;
   /** Whether this chip is the view the server resolved. */
@@ -845,13 +834,71 @@ function StatsBlock({ totals }: { totals: WindowTotals }) {
 }
 
 /**
+ * One cell of the activity table, chosen by the column the scope can fill.
+ *
+ * `status` never renders an empty pill: a row without a status says "not
+ * recorded", and the column itself only exists where the scope recorded one.
+ * `exit` is the shared attribution, so a Grafana row explains "No proxy" in the
+ * repo's own words rather than showing a separator with nothing around it.
+ */
+function clickCell(
+  id: ClickTableColumnId,
+  click: ClickRow,
+): React.ReactNode {
+  switch (id) {
+    case "time":
+      return formatWhen(click.ranAt);
+    case "target":
+      return hostOf(click.target);
+    case "source":
+      return click.source ?? "—";
+    case "exit":
+      return describeClickExit(click);
+    case "device":
+      return click.device ?? "—";
+    case "browser":
+      return click.browser ?? "—";
+    case "userAgent":
+      return click.userAgent ?? "—";
+    case "status":
+      return click.status === null ? (
+        <span className="text-muted-foreground">not recorded</span>
+      ) : (
+        <Badge variant={statusBadgeVariant(click.status)}>{click.status}</Badge>
+      );
+    case "ms":
+      return click.ms ?? "—";
+    case "finalHost":
+      return hostOf(click.finalUrl);
+  }
+}
+
+/** Columns whose content must not wrap: an address or a host is one token. */
+const NO_WRAP_COLUMNS = new Set<ClickTableColumnId>([
+  "time",
+  "target",
+  "exit",
+  "status",
+  "ms",
+  "finalHost",
+]);
+
+/**
  * The shared click history, as its own surface rather than a footer inside the
  * Grafana card: every source on the page writes through the same intake, so the
  * table belongs to the console, not to one producer's card.
  *
  * The chips are links, not client state. The page resolves `?source=` inside its
  * request-time data boundary and hands the already-built links down, so a
- * copied URL opens the same narrowed table and a reload cannot reset it.
+ * copied URL opens the same narrowed table and a reload cannot reset it. The
+ * same is true of `?page=`: the page reads one page of rows and hands the two
+ * neighbouring links down, so older clicks are reachable and a copied URL opens
+ * the page the reader was on.
+ *
+ * The table renders ONE scope at a time and asks `clickTableColumns` which
+ * columns that scope can fill; a fixed ten-column table was structurally unable
+ * to be full, because Grafana records no exit and some GitHub rows record no
+ * status.
  *
  * The card folds like every other `/email` card and remembers the choice under
  * its own `data-testid`. Its header keeps the two facts an operator must not
@@ -860,18 +907,36 @@ function StatsBlock({ totals }: { totals: WindowTotals }) {
  */
 export function ClickSurface({
   totals,
+  failures,
   clicks,
   sources,
+  page,
+  olderHref,
+  newerHref,
 }: {
   /** The selected scope's 24-hour numbers, from `ConsoleState`. */
   totals: WindowTotals;
-  clicks: ClickRowView[];
+  /** Failure reasons already grouped for this scope, from `ConsoleState`. */
+  failures: FailureView[];
+  /** One server-side page of rows for this scope, from `ConsoleState`. */
+  clicks: ClickRow[];
   sources: ClickSourceChipView[];
+  /** The 1-based page these rows are. */
+  page: number;
+  /** The next older page, or null when this is the last one. */
+  olderHref: string | null;
+  /** The newer page, or null on page one. */
+  newerHref: string | null;
 }) {
   const active = sources.find((chip) => chip.active) ?? null;
   // "All" is the absence of a producer, not a label worth repeating in prose.
   const narrowed = active !== null && active.producer !== null;
+  const scopeLabel = narrowed ? active.label : "every source";
   const health = worstHealth(totals.byStatus);
+  const columns = clickTableColumns(narrowed ? active.producer : null, {
+    rows: clicks,
+    byStatus: totals.byStatus,
+  });
   const { open, onOpenChange } = useCardDisclosure("email-control-analytics");
 
   return (
@@ -930,82 +995,146 @@ export function ClickSurface({
 
             <StatsBlock totals={totals} />
 
+            {/* Failure reasons once, grouped, for the scope on screen: the
+                derivation merged and capped them, so this is one list and not
+                the same failure restated per card. */}
+            {clicks.length === 0 && failures.length === 0 ? null : (
+              <section
+                aria-label="Failures in this scope"
+                className="grid gap-2"
+                data-testid="email-clicks-failures"
+              >
+                <h4 className="text-muted-foreground font-mono text-xs">
+                  Failures · last {totals.hours} hours
+                </h4>
+                {failures.length === 0 ? (
+                  <p className="text-muted-foreground text-sm">
+                    No failure reason was recorded for {scopeLabel}.
+                  </p>
+                ) : (
+                  <ul className="grid gap-1 text-sm">
+                    {failures.map((failure) => (
+                      <li
+                        key={failure.reason}
+                        className="flex items-baseline justify-between gap-3"
+                      >
+                        <span>{failureWords(failure.reason)}</span>
+                        <span className="text-muted-foreground font-mono text-xs tabular-nums">
+                          × {failure.count}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+
             {clicks.length === 0 ? (
               <p className="text-muted-foreground text-sm">
-                {narrowed
-                  ? `No clicks from ${active.label} in the last 24 hours.`
-                  : "No clicks recorded yet. Run one click or wait for the Grafana check."}
+                {page > 1
+                  ? "No clicks on this page. Use Newer to go back."
+                  : narrowed
+                    ? `No clicks from ${active.label} in the last 24 hours.`
+                    : "No clicks recorded yet. Run one click or wait for the Grafana check."}
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="text-muted-foreground border-b text-left">
-                      <th className="py-2 pr-3 font-medium">Time</th>
-                      <th className="py-2 pr-3 font-medium">Target host</th>
-                      <th className="py-2 pr-3 font-medium">Source</th>
-                      <th className="py-2 pr-3 font-medium">Exit</th>
-                      <th className="py-2 pr-3 font-medium">Device</th>
-                      <th className="py-2 pr-3 font-medium">Browser</th>
-                      <th className="py-2 pr-3 font-medium">User-Agent</th>
-                      <th className="py-2 pr-3 font-medium">Status</th>
-                      <th className="py-2 pr-3 font-medium">ms</th>
-                      <th className="py-2 font-medium">Final host</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {clicks.map((click) => (
-                      <tr key={click.id} className="border-b last:border-0">
-                        <td className="text-muted-foreground py-2 pr-3 font-mono text-xs whitespace-nowrap">
-                          {formatWhen(click.ranAt)}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {hostOf(click.target)}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {click.source ?? "—"}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {describeClickExit(click)}
-                        </td>
-                        <td
-                          className="py-2 pr-3 font-mono text-xs"
-                          title={click.userAgent ?? undefined}
-                        >
-                          {click.device ?? "—"}
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {click.browser ?? "—"}
-                        </td>
-                        {/* The UA was recorded and queryable all along, but only as
-                            a tooltip on the Device cell — so the panel looked like
-                            it stored none. Show it, truncated; the title carries
-                            the whole string. */}
-                        <td className="py-2 pr-3">
-                          <span
-                            className="block max-w-xs truncate font-mono text-xs"
-                            title={click.userAgent ?? undefined}
+              <div className="grid gap-2">
+                {/* At 390 px the table keeps its width and the scroller moves
+                    it; the hint says so instead of leaving the reader with a
+                    clipped-looking card. */}
+                <p
+                  className="text-muted-foreground text-xs sm:hidden"
+                  data-testid="email-clicks-scroll-hint"
+                >
+                  Scroll the table sideways to see every column.
+                </p>
+                <div
+                  role="group"
+                  aria-label="Click history table, scrollable"
+                  tabIndex={0}
+                  className="overflow-x-auto rounded-lg border focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid="email-clicks-scroll"
+                >
+                  <table className="w-full min-w-max text-sm">
+                    <thead>
+                      <tr className="text-muted-foreground border-b text-left">
+                        {columns.map((column) => (
+                          <th
+                            key={column.id}
+                            className="px-3 py-2 font-medium last:pr-3"
                           >
-                            {click.userAgent ?? "—"}
-                          </span>
-                        </td>
-                        <td className="py-2 pr-3">
-                          <Badge variant={statusBadgeVariant(click.status)}>
-                            {click.status ?? "—"}
-                          </Badge>
-                        </td>
-                        <td className="py-2 pr-3 font-mono text-xs">
-                          {click.ms ?? "—"}
-                        </td>
-                        <td className="py-2 font-mono text-xs">
-                          {hostOf(click.finalUrl)}
-                        </td>
+                            {column.label}
+                          </th>
+                        ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {clicks.map((click) => (
+                        <tr key={click.id} className="border-b last:border-0">
+                          {columns.map((column) => (
+                            <td
+                              key={column.id}
+                              className={
+                                NO_WRAP_COLUMNS.has(column.id)
+                                  ? "px-3 py-2 font-mono text-xs whitespace-nowrap"
+                                  : "px-3 py-2 font-mono text-xs"
+                              }
+                              title={
+                                column.id === "userAgent"
+                                  ? (click.userAgent ?? undefined)
+                                  : undefined
+                              }
+                            >
+                              {column.id === "userAgent" ? (
+                                <span className="block max-w-56 truncate">
+                                  {clickCell(column.id, click)}
+                                </span>
+                              ) : (
+                                clickCell(column.id, click)
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
+
+            <nav
+              aria-label="Click history pages"
+              className="flex flex-wrap items-center justify-between gap-3 border-t pt-3"
+              data-testid="email-clicks-pages"
+            >
+              <span className="text-muted-foreground font-mono text-xs">
+                Page {page}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={newerHref === null}
+                  render={
+                    newerHref === null ? undefined : <Link href={newerHref} />
+                  }
+                  data-testid="email-clicks-newer"
+                >
+                  Newer
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={olderHref === null}
+                  render={
+                    olderHref === null ? undefined : <Link href={olderHref} />
+                  }
+                  data-testid="email-clicks-older"
+                >
+                  Older
+                </Button>
+              </div>
+            </nav>
           </CardContent>
         </CollapsibleContent>
       </Collapsible>
