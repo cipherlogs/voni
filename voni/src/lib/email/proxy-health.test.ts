@@ -22,6 +22,7 @@ import {
   readProxyHealthOrReport,
 } from "./proxy-health";
 import { isProxyReportStale, proxyReportAge } from "./proxy-policy";
+import { reportedPoolLimit } from "./pool-limit";
 import type {
   LatestPoolReport,
   PoolReportStore,
@@ -234,6 +235,7 @@ function storedReport(overrides: Partial<TuxlerPoolReport> = {}): TuxlerPoolRepo
   return {
     enabled: true,
     minReady: 3,
+    liveExitLimit: 3,
     gate: {
       ok: true,
       reason: null,
@@ -308,7 +310,86 @@ test("a stored report renders the pool and names its age", async () => {
   assert.equal(read.health.refills, 2);
   assert.equal(read.health.reconnects, 1);
   assert.equal(read.health.session.state, "connected");
+  assert.equal(
+    read.health.liveExitLimit,
+    3,
+    "the stored report states the pool's size",
+  );
   assert.equal(proxyReportAge(read.receivedAt, NOW), "2 minutes ago");
+});
+
+test("a stored report carries its own live-exit limit, not the gate's required count", () => {
+  const health = healthFromPoolReport(
+    storedReport({ minReady: 3, liveExitLimit: 5 }),
+  );
+
+  assert.equal(health.liveExitLimit, 5);
+  assert.equal(
+    reportedPoolLimit({
+      state: "reported",
+      source: "report",
+      health,
+      receivedAt: new Date("2026-11-26T09:00:00.000Z"),
+      runnerOs: "ubuntu",
+    }),
+    5,
+    "the effective-limit helper reads five from a report that required three",
+  );
+});
+
+test("a stored report from before the limit existed says nothing about its size", () => {
+  const health = healthFromPoolReport(
+    storedReport({ minReady: 3, liveExitLimit: null }),
+  );
+
+  assert.equal(
+    health.liveExitLimit,
+    null,
+    "the required count is not offered as the pool's ceiling",
+  );
+});
+
+test("a stored report and a live client agree on the pool's size", () => {
+  const FIVE = [
+    { exitId: "e1", ip: "198.51.100.24", country: "US", asn: "7018", city: "Ashburn", state: "VA" },
+    { exitId: "e2", ip: "198.51.100.25", country: "US", asn: "7922", city: "Austin", state: "TX" },
+    { exitId: "e3", ip: "198.51.100.26", country: "US", asn: "22773", city: "Phoenix", state: "AZ" },
+    { exitId: "e4", ip: "198.51.100.27", country: "US", asn: "20115", city: "Denver", state: "CO" },
+    { exitId: "e5", ip: "198.51.100.28", country: "US", asn: "11351", city: "Boston", state: "MA" },
+  ];
+
+  // The same pool, read two ways: the client's `/health` now, and the artifact
+  // the same client pushed a minute ago.
+  const live = parseHealthReport({
+    ...VALID,
+    pool: FIVE,
+    liveExitLimit: 5,
+  });
+  assert.ok(live);
+  const stored = healthFromPoolReport(
+    storedReport({ minReady: 3, liveExitLimit: 5 }),
+  );
+
+  const liveLimit = reportedPoolLimit({
+    state: "reported",
+    source: "live",
+    health: live,
+  });
+  const storedLimit = reportedPoolLimit({
+    state: "reported",
+    source: "report",
+    health: stored,
+    receivedAt: new Date("2026-11-26T09:00:00.000Z"),
+    runnerOs: "ubuntu",
+  });
+
+  assert.equal(liveLimit, 5);
+  assert.equal(storedLimit, 5);
+  assert.equal(
+    storedLimit,
+    liveLimit,
+    "a stored report and a live read cannot disagree about the same pool",
+  );
 });
 
 test("a live client wins over a stored report and the report is not read", async () => {

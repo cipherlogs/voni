@@ -18,7 +18,9 @@ import test from "node:test";
 import type { AffiliateClickRow } from "./clicks";
 import type { ClickProducer } from "./click-report";
 import type { LiveSnapshot } from "./live";
+import { healthFromPoolReport } from "./proxy-health";
 import type { ProxyHealthData } from "./proxy-policy";
+import type { TuxlerPoolReport } from "./pool-report";
 import type { SourceConfig } from "./source-config";
 import { RUNNER_OSES, type RunnerOs } from "./sources";
 import type { TargetView } from "./target-state";
@@ -246,6 +248,73 @@ test("an effective limit below the requested target is reported as effective", (
     unknown.pool.effectiveLimit,
     5,
     "a pool that reports no ceiling must not be read as a pool of one",
+  );
+});
+
+test("the console reads the pool's own limit from a stored report, not the required count", () => {
+  // A pool of five whose gate required three: `minReady: 3` is what the run
+  // asked for, `liveExitLimit: 5` is what the pool can hold.
+  const report: TuxlerPoolReport = {
+    enabled: true,
+    minReady: 3,
+    liveExitLimit: 5,
+    gate: {
+      ok: true,
+      reason: null,
+      detail: null,
+      attempts: 1,
+      waitedMs: 1_000,
+      checkedAt: "2026-12-01T17:59:00.000Z",
+      ready: 3,
+      exits: [
+        { exitId: "e1", ip: "198.51.100.10", country: "US", asn: "7018", city: "Austin", state: "TX" },
+        { exitId: "e2", ip: "198.51.100.11", country: "US", asn: "7922", city: "Dallas", state: "TX" },
+        { exitId: "e3", ip: "198.51.100.12", country: "US", asn: "22773", city: "Phoenix", state: "AZ" },
+      ],
+      refills: 0,
+      reconnects: 0,
+      lastError: null,
+      clientLog: null,
+    },
+    final: null,
+  };
+
+  const fromReport = deriveConsoleState(
+    rows({
+      // Asked for more than any pool can hold, so the report has to answer.
+      proxySettings: { country: "US", poolTarget: 8 },
+      proxyHealth: {
+        state: "reported",
+        source: "report",
+        health: healthFromPoolReport(report),
+        receivedAt: new Date("2026-12-01T17:59:30.000Z"),
+        runnerOs: "ubuntu",
+      },
+    }),
+  );
+
+  assert.equal(
+    fromReport.pool.effectiveLimit,
+    5,
+    "the console promises the five exits the report states",
+  );
+  assert.equal(fromReport.pool.ready, 3, "three of them were ready");
+
+  const fromLive = deriveConsoleState(
+    rows({
+      proxySettings: { country: "US", poolTarget: 8 },
+      proxyHealth: {
+        state: "reported",
+        source: "live",
+        health: health({ liveExitLimit: 5 }),
+      },
+    }),
+  );
+
+  assert.equal(
+    fromLive.pool.effectiveLimit,
+    fromReport.pool.effectiveLimit,
+    "a stored report and a live read of the same pool cannot disagree",
   );
 });
 

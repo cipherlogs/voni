@@ -97,9 +97,12 @@ export function effectivePoolLimit(
  * The pool's ceiling as a health read states it, or null when the read says
  * nothing about one.
  *
- * A stored Segment report does not carry the pool's ceiling yet, so the report
- * path answers null and the helper falls back to the saved request. That is the
- * honest state, not a missing case: the report never claimed a size.
+ * Both sources answer here: a live client's `/health` states `liveExitLimit`,
+ * and a stored Segment report carries the same number in its artifact. A report
+ * written before that field existed says nothing, and null is then the honest
+ * answer — the helper falls back to the saved request rather than inventing a
+ * size. The required-ready count (`minReady`) is never consulted: it is what a
+ * run asked for, not what the pool can hold.
  */
 export function reportedPoolLimit(read: ProxyHealthRead): number | null {
   if (read.state !== "reported") return null;

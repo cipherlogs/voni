@@ -235,11 +235,11 @@ export function healthFromPoolReport(report: TuxlerPoolReport): ProxyHealthData 
     refills,
     reconnects,
     lastError: parseFailure(failure),
-    // The artifact's `minReady` is the gate's *required* count, not the pool's
-    // ceiling; claiming it here would repeat the old "5 of 5" mistake in the
-    // other direction. A stored report says nothing about its own limit, so the
-    // effective-limit helper falls back to the saved request.
-    liveExitLimit: null,
+    // The artifact carries the pool's own ceiling beside the gate's required
+    // count; the ceiling is what the card promises. A report written before the
+    // field existed states none, and null is the helper's "unknown" — never
+    // `minReady`, which is what the run asked for, not what the pool can hold.
+    liveExitLimit: report.liveExitLimit ?? null,
     account: null,
     session: { state: connected ? "connected" : "failed" },
   };

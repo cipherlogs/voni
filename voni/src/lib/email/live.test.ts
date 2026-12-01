@@ -48,18 +48,21 @@ function poolReport({
   gateOk = true,
   gateReady = 3,
   minReady = 5,
+  liveExitLimit = minReady,
   finalReady = null as number | null,
   finalOk = false,
 }: {
   gateOk?: boolean;
   gateReady?: number;
   minReady?: number;
+  liveExitLimit?: number | null;
   finalReady?: number | null;
   finalOk?: boolean;
 } = {}): TuxlerPoolReport {
   return {
     enabled: true,
     minReady,
+    liveExitLimit,
     gate: {
       ok: gateOk,
       reason: gateOk ? null : "short-of-exits",
@@ -264,6 +267,51 @@ test("exits prefer the end-of-run observation and carry the pool limit", () => {
       liveExitLimit: 3,
     },
   ]);
+});
+
+test("the limit a report carries is the pool's own, not the gate's required count", () => {
+  const snapshot = buildLiveSnapshot(
+    input({
+      poolReports: [
+        {
+          os: "ubuntu",
+          receivedAt: new Date("2026-11-27T11:59:00.000Z"),
+          report: poolReport({
+            gateReady: 3,
+            minReady: 3,
+            liveExitLimit: 5,
+          }),
+        },
+      ],
+    }),
+  );
+
+  assert.equal(
+    snapshot.exits[0]?.ready,
+    3,
+    "three exits were ready when the report was written",
+  );
+  assert.equal(
+    snapshot.exits[0]?.liveExitLimit,
+    5,
+    "a five-exit pool reports five, not the three the gate happened to require",
+  );
+});
+
+test("a report that stated no ceiling is unstated, never the required count", () => {
+  const snapshot = buildLiveSnapshot(
+    input({
+      poolReports: [
+        {
+          os: "ubuntu",
+          receivedAt: new Date("2026-11-27T11:59:00.000Z"),
+          report: poolReport({ minReady: 3, liveExitLimit: null }),
+        },
+      ],
+    }),
+  );
+
+  assert.equal(snapshot.exits[0]?.liveExitLimit, null);
 });
 
 test("a failed gate is not ok, and an OS outside the allowlist sorts last", () => {
