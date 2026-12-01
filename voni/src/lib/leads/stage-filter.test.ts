@@ -127,8 +127,8 @@ test("card titles enter heading navigation", () => {
     "utf8",
   );
   assert.ok(
-    card.includes('as: Tag = "h2"'),
-    "CardTitle renders as h2 by default",
+    card.includes('as: Tag = "h3"'),
+    "CardTitle renders as h3 by default, one level under the page section",
   );
   assert.ok(card.includes("as?:"), "call sites can still opt out to div");
 });

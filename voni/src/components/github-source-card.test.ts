@@ -253,8 +253,11 @@ test("the preview is computed from the draft, before anything is saved", () => {
     card,
     /data-testid="email-github-preview"[\s\S]*?clicks\/day with this pace/,
   );
-  // The header stays the saved row's number.
-  assert.match(card, /perDay === null \? "—" : formatCount\(perDay\)/);
+  // The header stays the derived figure, not the draft's.
+  assert.match(
+    card,
+    /config === null \|\| sourceClicksPerDay === null[\s\S]*?formatCount\(sourceClicksPerDay\)/,
+  );
 });
 
 test("schedule and enable results are toasts only, never an inline Alert", () => {

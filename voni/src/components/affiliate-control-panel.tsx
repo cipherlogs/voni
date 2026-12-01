@@ -9,14 +9,12 @@ import {
   CheckCircle2,
   Clock,
   Globe,
-  LockKeyhole,
   Pause,
   Play,
   RefreshCw,
   Unlock,
 } from "lucide-react";
 import {
-  lockPage,
   runOneOffClick,
   saveVolume,
   toggleCheck,
@@ -186,6 +184,11 @@ export type AffiliateControlPanelProps = {
    * table has its own, filtered read — `ClickSurface` takes its stats as props.
    */
   stats: StatsView;
+  /**
+   * The one clicks-per-day figure the console derived for this source. The
+   * header renders it; the card never recomputes it from the check's fields.
+   */
+  clicksPerDay: number | null;
   /**
    * Why `check` is null. The spec's prop list stopped at `check`, but a
    * destructive Alert that cannot name the reason is the silent failure the
@@ -517,44 +520,6 @@ function SourceStatsSection({ stats }: { stats: StatsView }) {
   );
 }
 
-/**
- * Drop the page grant and return to the password screen.
- *
- * The page cookie is also the write grant, so clearing it makes the console
- * read-only in the same step it stops rendering. Success redirects, and that
- * redirect rejects this call on purpose, so the rejection is swallowed; a real
- * failure still surfaces through the route's error boundary rather than being
- * reported as a locked page.
- */
-function LockPageButton() {
-  const [locking, setLocking] = useState(false);
-
-  async function handleLockPage() {
-    setLocking(true);
-    try {
-      await lockPage();
-    } finally {
-      setLocking(false);
-    }
-  }
-
-  return (
-    <LoadingButton
-      type="button"
-      variant="outline"
-      pending={locking}
-      pendingText="Locking…"
-      icon={<LockKeyhole />}
-      data-testid="email-lock-page"
-      onClick={() => {
-        void handleLockPage().catch(() => {});
-      }}
-    >
-      Lock page
-    </LoadingButton>
-  );
-}
-
 function SaveSubmitButton({ disabled = false }: { disabled?: boolean }) {
   const { pending } = useFormStatus();
   return (
@@ -871,14 +836,6 @@ function ControlsForm({
             </span>
           </div>
         </form>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <LockPageButton />
-          <span className="text-muted-foreground text-sm">
-            The page password also authorizes these changes; locking the page
-            clears it and returns to the password screen.
-          </span>
-        </div>
       </div>
     </div>
   );
@@ -1172,18 +1129,9 @@ export function AffiliateControlPanel({
   probes,
   oneOffTargets,
   stats,
+  clicksPerDay: perDay,
   checkError = null,
 }: AffiliateControlPanelProps) {
-  // The same arithmetic the body prints, so the collapsed header cannot quote a
-  // rate the expanded card disagrees with.
-  const perDay = check
-    ? clicksPerDay(
-        check.frequencyMs,
-        check.probeIds.length,
-        check.clicksPerRun,
-      )
-    : null;
-
   return (
     <div data-testid="affiliate-control-panel">
       <SourceCard

@@ -21,6 +21,7 @@ const panelSource = readFileSync(
   "utf8",
 );
 const pageSource = readFileSync(join(here, "../../app/email/page.tsx"), "utf8");
+const stateSource = readFileSync(join(here, "console-state.ts"), "utf8");
 
 test("a pooled click names its exit address, country and ASN", () => {
   assert.equal(
@@ -91,9 +92,13 @@ test("the clicks table shows the exit and reads the shared helper", () => {
     /<th className="py-2 pr-3 font-medium">Exit<\/th>/,
     "the table has an Exit column",
   );
+  // Ticket 12 moved the row mapping into the one derivation, so the page
+  // hands the rows over once and renders `state.clicks.rows`.
   assert.match(
-    pageSource,
-    /exitIp: row\.exitIp \?\? null/,
-    "the page forwards the stored exit rather than dropping it",
+    stateSource,
+    /exitIp: row\.exitIp,/,
+    "the derivation forwards the stored exit rather than dropping it",
   );
+  assert.match(pageSource, /rows: clicks,/);
+  assert.match(pageSource, /clicks=\{state\.clicks\.rows\}/);
 });

@@ -10,12 +10,12 @@ import {
 /**
  * Source-text guards for the one wiring that has no other witness.
  *
- * `lockPage` shipped with no caller once already: the function dropped both
- * cookies correctly and nothing in the UI invoked it, so the protection existed
- * for a code path nobody could reach. There is no runtime test for a client
- * component's click handler in this repo, so this asserts the wiring — the
- * import, the call, and the redirect-tolerant rejection handling — the way
- * `src/app/email/page.gate.test.ts` asserts the gate's shape.
+ * Every action a card offers has to have a caller. `lockPage` shipped with no
+ * caller once already: the function dropped the cookie correctly and nothing
+ * in the UI invoked it, so the protection existed for a code path nobody could
+ * reach. Ticket 12 moved that control to the page header, so this file now
+ * asserts the panel does not own it; `page.console.test.ts` asserts the button's
+ * wiring.
  */
 
 const panel = readFileSync(
@@ -23,23 +23,11 @@ const panel = readFileSync(
   "utf8",
 );
 
-test("the panel imports lockPage from the actions module", () => {
-  assert.match(panel, /lockPage,/);
-  assert.match(panel, /from "@\/app\/email\/actions"/);
-});
-
-test("a Lock page control calls lockPage and is the only way out", () => {
-  assert.match(panel, /await lockPage\(\);/);
-  assert.match(panel, /data-testid="email-lock-page"/);
-
-  // One lock, one control: the page cookie is the write grant, so there is no
-  // second "lock panel" button and no second cookie to clear.
-  assert.equal(
-    panel.split("<LockPageButton />").length - 1,
-    1,
-    "rendered once, in the controls the unlocked page shows",
-  );
-  assert.doesNotMatch(panel, /Lock panel/);
+test("the panel no longer owns the page lock", () => {
+  // Ticket 12 moved the lock into the page header: a page-level control buried
+  // at the bottom of the Grafana body is the last place an operator looks.
+  // The wiring lives in `email-lock-button.tsx` and is asserted there.
+  assert.doesNotMatch(panel, /lockPage|LockPageButton|email-lock-page/);
 });
 
 test("the panel has no second password form", () => {
@@ -48,14 +36,6 @@ test("the panel has no second password form", () => {
   assert.doesNotMatch(panel, /name="secret"/);
   assert.doesNotMatch(panel, /Control secret/);
   assert.doesNotMatch(panel, /unlockControl|lockControl/);
-});
-
-test("the redirect rejection is swallowed, not reported as a failed lock", () => {
-  assert.match(
-    panel,
-    /void handleLockPage\(\)\.catch\(\(\) => \{\}\);/,
-    "lockPage redirects, and that rejection is the navigation",
-  );
 });
 
 test("the click table shows the User-Agent it already stores", () => {

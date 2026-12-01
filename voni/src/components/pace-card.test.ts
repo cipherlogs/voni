@@ -23,15 +23,15 @@ const actions = readFileSync(
 
 test("the pace control is on the page itself, not inside a folded card", () => {
   assert.match(page, /<PaceCard/, "the page renders it");
-  assert.match(page, /<LivePanel[\s\S]*?<PaceCard/, "it sits under the live panel");
+  assert.match(page, /pace=\{state\.pace\}/, "it renders the one derived pace");
   // The GitHub card is folded by default, so a control inside it is invisible
   // until the operator opens a card they have no reason to open.
   assert.doesNotMatch(card, /Collapsible/, "the pace card is never folded");
 });
 
 test("the card offers the three intents an operator has: slower, half, fastest", () => {
-  assert.match(card, /Slowest \(\{formatPerDay\(range\.minPerDay\)\}\)/);
-  assert.match(card, /As fast as possible \(\{formatPerDay\(range\.maxPerDay\)\}\)/);
+  assert.match(card, /Slowest \(\{formatPerDay\(minPerDay\)\}\)/);
+  assert.match(card, /As fast as possible \(\{formatPerDay\(maxPerDay\)\}\)/);
   assert.match(card, /Half \(\{(?:formatPerDay|Math\.round)/);
 });
 
@@ -41,10 +41,18 @@ test("the ceiling is stated, with the reason it is the ceiling", () => {
   assert.match(card, /CLICKS_PER_SEGMENT_BUDGET/);
 });
 
-test("every number the card shows comes from the shared pace arithmetic", () => {
+test("every number the card shows is a field of the derived pace", () => {
   assert.match(card, /import \{[^}]*planPace[^}]*\} from "@\/lib\/email\/pace"/);
+  assert.match(card, /const currentPerDay = pace\.configured/);
+  assert.match(card, /const measuredPerDay = pace\.measured/);
+  assert.match(card, /formatPerDay\(pace\.ceiling\)/);
+  assert.match(card, /const \[minPerDay, maxPerDay\] = pace\.range/);
+  // Re-deriving any of those four on the card is how the pace panel and the
+  // GitHub card used to quote different daily rates.
   assert.doesNotMatch(card, /function clicksPerDay/, "no second formula");
-  assert.match(card, /clicksPerDay\(/, "the configured number is the ticker's own");
+  assert.doesNotMatch(card, /paceRange\(/, "the range is a field, not a call");
+  assert.doesNotMatch(card, /fromHourly|currentRate\(/, "no page-side projection");
+  assert.doesNotMatch(card, /measuredLastHour/);
 });
 
 test("saving shows a pending state and a toast, never a silent reset", () => {

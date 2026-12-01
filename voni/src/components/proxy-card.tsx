@@ -25,8 +25,9 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { ControlState, PoolControlState } from "@/app/email/actions";
+import type { ConsoleState } from "@/lib/email/console-state";
 import type { PoolSystemOutcome } from "@/lib/email/pool-control";
-import { RUNNER_OSES, type RunnerOs } from "@/lib/email/sources";
+import { RUNNER_OSES } from "@/lib/email/sources";
 import {
   PROXY_COUNTRY,
   PROXY_POOL_MAX,
@@ -36,17 +37,11 @@ import {
   asnLabel,
   describeProxyHealth,
   failureWords,
-  isProxyReportStale,
-  proxyReportAge,
   type ProxyHealthRead,
   type ProxySettings,
   type ProxyStatus,
 } from "@/lib/email/proxy-policy";
-import {
-  effectivePoolLimit,
-  poolLimitGap,
-  reportedPoolLimit,
-} from "@/lib/email/pool-limit";
+import { poolLimitGapText } from "@/lib/email/pool-limit";
 
 /**
  * The Tuxler exit layer, before it is trusted with traffic.
@@ -59,10 +54,12 @@ import {
  * quota to keep refilling it. Those are three different failures, so they get
  * three different headlines rather than one "unavailable" — a dead client, a
  * thin pool and a spent bucket send the operator to three different places.
- * The badge, the pool depth and (when there is one) the failure headline stay
- * in the header, so folding the card never hides how the pool is doing. The
- * depth is counted against the limit the pool reports, not the saved target, so
- * the header cannot promise five exits while the pool holds one.
+ * The badge, the ready count and the one sentence that names the condition stay
+ * in the header, so folding the card never hides how the pool is doing. Every
+ * one of those is a field of the derived console state: the card takes no
+ * minimum, no hold test and no staleness test of its own. The depth is counted
+ * against the effective limit, not the saved target, so the header cannot
+ * promise five exits while the pool holds one.
  *
  * The form is deliberately small. Country is not a control: the client refuses
  * any exit that is not US, so a dropdown would offer answers the system would
@@ -75,18 +72,18 @@ import {
 
 export type ProxyCardProps = {
   settings: ProxySettings;
-  health: ProxyHealthRead;
-  /** The request clock, so the report's age is one value per render. */
-  now: Date;
-  action: (previous: ControlState, formData: FormData) => Promise<ControlState>;
   /**
-   * Operating systems the operator explicitly stopped.
-   *
-   * A hold, not a crash: a stopped pool must read as **Stopped**, which is a
-   * different fact from a report that aged out. An empty array is "nothing is
-   * held", the state every row starts in.
+   * The one derived pool state: hold, liveness, effective limit, ready count,
+   * exits and per-OS status. The card renders these and never recomputes one, so
+   * this is the only place the console states pool health.
    */
-  stoppedOses: readonly RunnerOs[];
+  pool: ConsoleState["pool"];
+  /**
+   * The health read behind the pool, for the two facts the derived state does
+   * not carry: the change budget and the last failure.
+   */
+  health: ProxyHealthRead;
+  action: (previous: ControlState, formData: FormData) => Promise<ControlState>;
   /** Queue one pool-only run per system and clear every hold. */
   startPool: (
     previous: PoolControlState,
@@ -104,14 +101,6 @@ const INITIAL: ControlState = { ok: false };
 const STATUS_VARIANT: Record<ProxyStatus, "default" | "secondary" | "destructive"> = {
   ok: "default",
   "short-of-exits": "secondary",
-  "client-down": "destructive",
-  "out-of-quota": "destructive",
-};
-
-/** A thin pool is a warning; a dead client or a spent budget is an error. */
-const ALERT_VARIANT: Record<ProxyStatus, "default" | "destructive"> = {
-  ok: "default",
-  "short-of-exits": "default",
   "client-down": "destructive",
   "out-of-quota": "destructive",
 };
@@ -308,12 +297,20 @@ function StopExitsControl({ stopPool }: { stopPool: ProxyCardProps["stopPool"] }
   );
 }
 
+/** One system's pool condition in the card's words. */
+function osCondition(row: ConsoleState["pool"]["perOs"][number]): string {
+  if (row.hold === "stopped") return "Stopped";
+  if (row.hold === "disabled") return "Source off";
+  if (row.live === "stale") return "Stale report";
+  if (row.live === "live") return "Live";
+  return row.ready === null ? "No report yet" : "Not running";
+}
+
 export function ProxyCard({
   settings,
+  pool,
   health,
-  now,
   action,
-  stoppedOses,
   startPool,
   stopPool,
 }: ProxyCardProps) {
@@ -323,37 +320,33 @@ export function ProxyCard({
     successTitle: "Proxy saved",
   });
 
-  // One limit, chosen once: the smaller of the saved target and what the pool
-  // reports it can hold. The verdict and the header both read this, so the card
-  // cannot promise five while the pool holds one. `poolLimitGap` is not null
-  // only when the pool itself is the reason the number is smaller.
-  const limit = effectivePoolLimit(settings.poolTarget, reportedPoolLimit(health));
-  const gap = poolLimitGap(limit);
-  const verdict = describeProxyHealth(health, settings.poolTarget, limit.limit);
+  // Everything pool-shaped is a field of the derived state. The card adds no
+  // minimum, no hold test, no staleness test and no age arithmetic of its own.
+  const stopped = pool.hold === "stopped";
+  const disabled = pool.hold === "disabled";
+  const stale = pool.live === "stale";
+  const gap = poolLimitGapText(pool.effectiveLimit, settings.poolTarget);
+  const verdict = describeProxyHealth(health, settings.poolTarget, pool.effectiveLimit);
   const reported = health.state === "reported" ? health.health : null;
   const stored =
     health.state === "reported" && health.source === "report" ? health : null;
-  const stale = stored !== null && isProxyReportStale(stored.receivedAt, now);
-  const age = stored === null ? null : proxyReportAge(stored.receivedAt, now);
+  const reportAge =
+    stored === null
+      ? null
+      : (pool.perOs.find((row) => row.os === stored.runnerOs)?.age ?? "unknown");
   const provenance =
     health.state === "reported"
       ? health.source === "live"
         ? "Live client"
-        : `Last Segment report · ${health.runnerOs} · ${proxyReportAge(health.receivedAt, now)}${stale ? " · stale" : ""}`
+        : `Last Segment report · ${health.runnerOs} · ${reportAge}${stale ? " · stale" : ""}`
       : null;
-  const exits = reported?.pool ?? [];
+  const exits = pool.exits;
   const buckets = reported?.buckets ?? [];
   const failure = reported?.lastError ?? null;
   const reconnects = reported?.reconnects ?? 0;
   const refills = reported?.refills ?? 0;
   const { open, onOpenChange } = useCardDisclosure("email-proxy-card");
-  /**
-   * A hold covers the pool when every system the source runs on is held.
-   *
-   * That is the state Stop writes and nothing else does; a partly held source
-   * is not "stopped" and must keep reporting what the last run did.
-   */
-  const stopped = RUNNER_OSES.every((os) => stoppedOses.includes(os));
+  const showLastReport = pool.ready > 0 && pool.live === "none";
 
   return (
     <Card data-testid="email-proxy-card">
@@ -376,26 +369,32 @@ export function ProxyCard({
                 className="text-muted-foreground font-mono text-xs whitespace-nowrap"
                 data-testid="email-proxy-exits"
               >
-                {stopped ? "Before the stop: " : stale ? "At last report: " : null}
+                {showLastReport ? "At last report: " : null}
                 <span className="text-foreground font-medium">
-                  {exits.length}
+                  {pool.ready}
                 </span>{" "}
-                of {limit.limit} exits ready
+                of {pool.effectiveLimit} exits ready
                 {gap === null ? null : (
                   <span data-testid="email-proxy-limit-gap"> · {gap}</span>
                 )}
               </span>
               <Badge
                 variant={
-                  stopped || stale ? "secondary" : STATUS_VARIANT[verdict.status]
+                  disabled
+                    ? "outline"
+                    : stopped || stale
+                      ? "secondary"
+                      : STATUS_VARIANT[verdict.status]
                 }
                 data-testid="email-proxy-status"
               >
                 {stopped
                   ? "Stopped"
-                  : stale
-                    ? "Stale report"
-                    : PROXY_STATUS_LABELS[verdict.status]}
+                  : disabled
+                    ? "Off"
+                    : stale
+                      ? "Stale report"
+                      : PROXY_STATUS_LABELS[verdict.status]}
               </Badge>
             </div>
           </div>
@@ -411,25 +410,36 @@ export function ProxyCard({
               {provenance}
             </p>
           )}
-          {/* The verdict stays in the header: a folded card that hid a dead
-              client, a spent bucket or a report that is no longer current would
-              be hiding the failure. A stop outranks both: it is the operator's
-              own decision, not a failure and not a live reading. */}
-          {stopped ? (
-            <p className="text-sm font-medium" data-testid="email-proxy-headline">
+          {/* The pool's condition is stated once, here: a folded card must not
+              hide a dead client, a spent bucket or a report that is no longer
+              current, and the body must not repeat the same sentence in a
+              second box. The badge stays a status word; this is the sentence
+              that explains it. */}
+          {disabled ? (
+            <p
+              className="text-sm font-medium"
+              data-testid="email-proxy-condition"
+            >
+              The GitHub source is off, so nothing schedules the exits.
+            </p>
+          ) : stopped ? (
+            <p
+              className="text-sm font-medium"
+              data-testid="email-proxy-condition"
+            >
               Stopped: nothing dispatches the exits until Start.
             </p>
           ) : stale ? (
             <p
               className="text-sm font-medium"
-              data-testid="email-proxy-headline"
+              data-testid="email-proxy-condition"
             >
-              The last report arrived {age}; nothing here is live.
+              The last report arrived {reportAge}; nothing here is live.
             </p>
           ) : verdict.status === "ok" ? null : (
             <p
               className="text-sm font-medium"
-              data-testid="email-proxy-headline"
+              data-testid="email-proxy-condition"
             >
               {verdict.headline}
             </p>
@@ -438,39 +448,25 @@ export function ProxyCard({
 
         <CollapsibleContent>
           <CardContent className="grid gap-4">
-            {stale ? (
-              <Alert>
-                <AlertTitle>Last report, not a live reading</AlertTitle>
-                <AlertDescription>
-                  The last Segment reported {age}. The pool may have changed
-                  since, so the counts below describe that run, not the pool
-                  now.
-                </AlertDescription>
-              </Alert>
-            ) : null}
-            <Alert variant={stopped ? "default" : ALERT_VARIANT[verdict.status]}>
-              <AlertTitle>
-                {stopped
-                  ? "The exits are stopped"
-                  : stale
-                    ? `At the last report: ${verdict.headline}`
-                    : verdict.headline}
-              </AlertTitle>
-              <AlertDescription>
-                {stopped
-                  ? "Stop cancelled the pool on all three runners and wrote a hold, so no scheduler tick can dispatch them. Start exits clears the hold and queues a pool-only run."
-                  : verdict.detail}
-              </AlertDescription>
-            </Alert>
+            {/* The headline is above; the body adds only the reason, never a
+                second copy of the condition. */}
+            {disabled || stopped || stale || verdict.status === "ok" ? null : (
+              <p
+                className="text-muted-foreground text-sm"
+                data-testid="email-proxy-detail"
+              >
+                {verdict.detail}
+              </p>
+            )}
 
             <section className="grid gap-3 border-t pt-4">
-              <h3 className="text-sm font-medium">Start and stop the exits</h3>
+              <h4 className="text-sm font-medium">Start and stop the exits</h4>
               <StartExitsControl startPool={startPool} />
               <StopExitsControl stopPool={stopPool} />
             </section>
 
             <section className="grid gap-2">
-              <h3 className="text-sm font-medium">Ready exits</h3>
+              <h4 className="text-sm font-medium">Ready exits</h4>
               {exits.length === 0 ? (
                 <p className="text-muted-foreground text-sm">
                   No US exit is ready right now.
@@ -493,8 +489,32 @@ export function ProxyCard({
               )}
             </section>
 
+            <section
+              className="grid gap-2"
+              aria-label="Pool by operating system"
+              data-testid="email-proxy-per-os"
+            >
+              <h4 className="text-sm font-medium">Per runner</h4>
+              <ul className="grid gap-1 text-sm">
+                {pool.perOs.map((row) => (
+                  <li
+                    key={row.os}
+                    className="flex flex-wrap items-baseline gap-x-3 gap-y-1"
+                    data-testid={`email-proxy-os-${row.os}`}
+                  >
+                    <span className="font-mono text-xs">{row.os}</span>
+                    <span>{osCondition(row)}</span>
+                    <span className="text-muted-foreground">
+                      {row.ready === null ? "No report yet" : `${row.ready} ready`}
+                      {row.age === null ? null : ` · reported ${row.age}`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
             <section className="grid gap-2">
-              <h3 className="text-sm font-medium">Change budget</h3>
+              <h4 className="text-sm font-medium">Change budget</h4>
               {buckets.length === 0 ? (
                 <p className="text-muted-foreground text-sm">
                   {stored === null

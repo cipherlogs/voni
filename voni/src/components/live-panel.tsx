@@ -48,10 +48,6 @@ const OS_LABELS: Record<Os, string> = {
   macos: "macOS",
 };
 
-function osLabel(os: string): string {
-  return OS_LABELS[os as Os] ?? os;
-}
-
 /** Milliseconds for an ISO stamp, or null when it cannot be read. */
 function stampMs(iso: string | null): number | null {
   if (iso === null) return null;
@@ -249,7 +245,7 @@ export function LivePanel({ initial }: LivePanelProps) {
         </section>
 
         <section aria-label="Clicks by window" className="grid gap-2">
-          <h3 className="text-sm font-medium">Clicks</h3>
+          <h4 className="text-sm font-medium">Clicks</h4>
           <dl className="grid gap-2 sm:grid-cols-3">
             {WINDOW_ROWS.map(({ minutes, label }) => {
               const window = snapshot.windows.find(
@@ -279,7 +275,7 @@ export function LivePanel({ initial }: LivePanelProps) {
         </section>
 
         <section aria-label="Runners by operating system" className="grid gap-2">
-          <h3 className="text-sm font-medium">Runners</h3>
+          <h4 className="text-sm font-medium">Runners</h4>
           <ul className="grid gap-2">
             {snapshot.byOs.map((row) => {
               const badge = osBadge(row.lastClickAt, nowMs);
@@ -308,7 +304,7 @@ export function LivePanel({ initial }: LivePanelProps) {
         </section>
 
         <section aria-label="Failures by reason" className="grid gap-2">
-          <h3 className="text-sm font-medium">Failures · last 24 hours</h3>
+          <h4 className="text-sm font-medium">Failures · last 24 hours</h4>
           {snapshot.failures.length === 0 ? (
             <p className="text-muted-foreground text-sm">
               No failure reason was recorded.
@@ -323,36 +319,6 @@ export function LivePanel({ initial }: LivePanelProps) {
                   <span className="font-mono text-xs">{failure.reason}</span>
                   <span className="font-mono text-xs tabular-nums">
                     × {failure.count}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-
-        <section aria-label="Ready exits by operating system" className="grid gap-2">
-          <h3 className="text-sm font-medium">Exits ready</h3>
-          {snapshot.exits.length === 0 ? (
-            <p className="text-muted-foreground text-sm">
-              No runner has reported its exit pool yet.
-            </p>
-          ) : (
-            <ul className="grid gap-2">
-              {snapshot.exits.map((exit) => (
-                <li
-                  key={exit.os}
-                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border px-3 py-2"
-                  data-testid={`email-live-exits-${exit.os}`}
-                >
-                  <span className="font-medium">{osLabel(exit.os)}</span>
-                  <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="text-sm">
-                      {exit.ready} of {exit.liveExitLimit} exits ready ·
-                      reported {ageWords(exit.receivedAt, nowMs)}
-                    </span>
-                    <Badge variant={exit.ok ? "secondary" : "destructive"}>
-                      {exit.ok ? "Pool ok" : "Pool failed"}
-                    </Badge>
                   </span>
                 </li>
               ))}
