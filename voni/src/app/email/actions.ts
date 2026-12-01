@@ -45,6 +45,13 @@ import { restartSegment } from "@/lib/github/restart";
 import { currentRotation, saveRotationSetting } from "@/lib/email/rotation";
 import { saveRotationMode } from "@/lib/email/rotation-save";
 import { parseProxyCountry, parseProxyPoolTarget } from "@/lib/email/proxy-policy";
+import {
+  effectivePoolLimit,
+  poolLimitGap,
+  reportedPoolLimit,
+  type EffectivePoolLimit,
+} from "@/lib/email/pool-limit";
+import { readProxyHealthOrReport } from "@/lib/email/proxy-health";
 import { writeProxySettings } from "@/lib/email/proxy-settings";
 import {
   parseTargetSelection,
@@ -340,6 +347,25 @@ export async function saveRotation(
 }
 
 /**
+ * The saved target as the pool can actually honour it.
+ *
+ * A save succeeds even when the pool cannot be read: the request then stands as
+ * the limit, because a failed read is not evidence that the pool is smaller.
+ */
+async function readEffectivePoolLimit(
+  poolTarget: number,
+): Promise<EffectivePoolLimit> {
+  try {
+    return effectivePoolLimit(
+      poolTarget,
+      reportedPoolLimit(await readProxyHealthOrReport()),
+    );
+  } catch {
+    return effectivePoolLimit(poolTarget, null);
+  }
+}
+
+/**
  * Save the proxy card: US, and a pool target from three to eight.
  *
  * The country is validated first because it is the constraint the whole exit
@@ -348,8 +374,9 @@ export async function saveRotation(
  * and never passed down. The target is validated next and refused with the range
  * in the message. Only then does the single settings write run.
  *
- * A failed write says so plainly; a successful one names both facts, so the
- * toast is a receipt for what actually changed.
+ * A failed write says so plainly; a successful one names the saved request and
+ * the effective limit together, because the pool's own ceiling can be smaller
+ * than the number the operator asked for.
  */
 export async function saveProxy(
   _previous: ControlState,
@@ -387,11 +414,21 @@ export async function saveProxy(
   }
 
   revalidatePath("/email");
+
+  // The receipt must not claim a number the pool cannot hold. The limit comes
+  // from the same helper the card reads, and an unreadable pool is not a failed
+  // save: the saved request then stands as the limit, which is the only number
+  // the console knows for certain.
+  const limit = await readEffectivePoolLimit(poolTarget);
+  const gap = poolLimitGap(limit);
   return {
     ok: true,
     message:
-      `Saved. The pool holds ${poolTarget} US exits; the next client start ` +
-      `fills to ${poolTarget}.`,
+      gap === null
+        ? `Saved. The console asks for ${limit.limit} US exits, and the card ` +
+          `shows the pool's effective limit.`
+        : `Saved. The console asks for ${limit.requested} exits, but the pool ` +
+          `reports ${limit.limit}, so ${gap} is the effective limit.`,
   };
 }
 

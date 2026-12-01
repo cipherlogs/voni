@@ -72,6 +72,12 @@ export interface ProxyHealthData {
   refills?: number | null;
   reconnects: number;
   lastError: ProxyFailureView | null;
+  /**
+   * The pool's own ceiling: how many live exits it can hold. The client states
+   * it in `/health`; a stored report does not carry it yet, so it is null there
+   * and the effective-limit helper falls back to the saved request.
+   */
+  liveExitLimit?: number | null;
   account: { tier: string; premium: boolean | null; clientIp: string | null } | null;
   session: {
     state: "starting" | "connected" | "failed" | "stopped";
@@ -187,6 +193,20 @@ export function parseProxyCountry(value: unknown): ProxyCountry | null {
 }
 
 /**
+ * A whole number of exits, one or more, or null when the value is not one.
+ *
+ * Shared by every reader of a pool size — a submitted target, a stored target,
+ * and the pool's own reported ceiling — so none of them can accept `2.5` or
+ * render `0 of 0` while the others refuse it.
+ */
+export function asPoolSize(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    return null;
+  }
+  return value;
+}
+
+/**
  * The pool size a submitted form names, or `null` when it is outside 3–8.
  *
  * A whole number only: the pool counts exits, so `3.5` is not a size. The
@@ -200,9 +220,9 @@ export function parseProxyPoolTarget(value: unknown): number | null {
       : typeof value === "string" && value.trim() !== ""
         ? Number(value)
         : Number.NaN;
-  if (!Number.isInteger(parsed)) return null;
-  if (parsed < PROXY_POOL_MIN || parsed > PROXY_POOL_MAX) return null;
-  return parsed;
+  const size = asPoolSize(parsed);
+  if (size === null || size < PROXY_POOL_MIN || size > PROXY_POOL_MAX) return null;
+  return size;
 }
 
 /** The target the client should fill to, defaulting only when nothing valid was stored. */
@@ -309,9 +329,19 @@ function describeCities(pool: ProxyExitView[]): string {
  * amount of supply fixes it; an exhausted bucket is not "short of exits" either,
  * because the pool cannot spend its way out; and only then does a live client
  * below its target count as thin supply.
+ *
+ * `effectiveLimit` is the pool's real ceiling when the caller already knows it —
+ * the console does, because the pool reports it. Without it the saved target is
+ * read as the ceiling, which is what every other caller assumes. It is taken as
+ * given rather than re-resolved: an effective limit of one is a real pool size,
+ * while a saved target outside 3–8 is not.
  */
-export function describeProxyHealth(read: ProxyHealthRead, target: number): ProxyVerdict {
-  const wanted = resolveProxyPoolTarget(target);
+export function describeProxyHealth(
+  read: ProxyHealthRead,
+  target: number,
+  effectiveLimit?: number | null,
+): ProxyVerdict {
+  const wanted = asPoolSize(effectiveLimit) ?? resolveProxyPoolTarget(target);
 
   if (read.state === "unconfigured") {
     return {
