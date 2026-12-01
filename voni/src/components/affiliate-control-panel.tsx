@@ -435,8 +435,13 @@ function StatusField({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-0.5">
-      <dt className="text-muted-foreground font-mono text-xs">{label}</dt>
+    <div className="flex flex-col gap-2">
+      {/* The rule is the separator V5 was missing: a label 1 px above the
+          value it names read as part of it, so the caption now sits on its own
+          line with a hairline between. */}
+      <dt className="text-muted-foreground border-b pb-1.5 font-mono text-xs">
+        {label}
+      </dt>
       <dd className="font-mono text-sm break-all">{children}</dd>
     </div>
   );

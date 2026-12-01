@@ -412,7 +412,12 @@ export function TargetsCard({
           </div>
         </CardHeader>
 
-        <CollapsibleContent>
+        {/* Kept mounted while folded: these rows are the one-off form's fields,
+            and that form's button lives in the Grafana card. Unmounting the
+            list would silently empty the selection the button submits, so the
+            primary flow (open Grafana, run one click) would refuse for a
+            reason nothing on screen shows. Hidden controls still submit. */}
+        <CollapsibleContent keepMounted>
           <CardContent className="grid gap-5">
             {targets.length === 0 ? (
               <p className="text-muted-foreground text-sm">

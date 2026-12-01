@@ -562,6 +562,16 @@ async function uploadRebuiltCheck(change: {
   targets: readonly string[];
   selection: TargetSelection;
 }): Promise<string | null> {
+  // The script refuses zero targets. Saying that in the console's own words is
+  // better than echoing a validation error at an operator who just emptied the
+  // list: the check is already paused, and this tells them what to do next.
+  if (change.targets.length === 0) {
+    return (
+      "There is no active target, so the check has nothing to click. Add one " +
+      "in the Targets card above, then save this again."
+    );
+  }
+
   const reportSecret = await secret("EMAIL_CLICK_REPORT_SECRET");
   if (!reportSecret) {
     return (

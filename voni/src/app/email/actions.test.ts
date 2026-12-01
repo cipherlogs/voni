@@ -1105,6 +1105,13 @@ test("an empty target list is a legal state, not a refusal", () => {
   const off = anyBody("switchCheckOff");
   assert.match(off, /updateCheck\(id, \{ enabled: false \}\)/);
   assert.match(off, /if \(!current\.data\.enabled\) return null;/, "already off is not a write");
+
+  // A volume save on an empty list gets a sentence, not the script's own
+  // validation error echoed at the operator.
+  assert.match(
+    anyBody("uploadRebuiltCheck"),
+    /There is no active target, so the check has nothing to click/,
+  );
 });
 
 test("removing a target never rewrites the clicks it recorded", () => {

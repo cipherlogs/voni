@@ -214,6 +214,15 @@ test("the target list is the only place a one-off target is chosen", () => {
     /id=\{ONE_OFF_CLICK_FORM_ID\}/,
     "the form the row's checkbox names exists",
   );
+
+  // The list must stay in the DOM while folded: it is that form's fields, and
+  // an unmounted row would submit nothing from a card the operator never
+  // opened.
+  assert.match(
+    card,
+    /<CollapsibleContent keepMounted>/,
+    "folding the Targets card does not empty the one-off selection",
+  );
 });
 
 test("each affected source has its own pending line", () => {

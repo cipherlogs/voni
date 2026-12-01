@@ -29,7 +29,7 @@ test("every console card folds through the house collapsible", () => {
     assert.match(source, /<Collapsible\b/, `${name} has a collapsible root`);
     assert.match(
       source,
-      /<CollapsibleContent>/,
+      /<CollapsibleContent\b/,
       `${name} folds its body, not its whole card`,
     );
     assert.match(
@@ -80,7 +80,7 @@ test("each card is remembered under its own stable key", () => {
 
 test("a folded card still shows its status, volume and health", () => {
   const folded = (source: string): number => {
-    const at = source.indexOf("<CollapsibleContent>");
+    const at = source.indexOf("<CollapsibleContent");
     assert.ok(at > 0, "the card has a folded body");
     return at;
   };
