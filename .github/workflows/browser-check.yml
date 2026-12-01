@@ -136,16 +136,23 @@ jobs:
             > tuxler-client.log 2>&1 < /dev/null &
           echo $! > tuxler-client.pid
 
-      # The refusal, before Chrome exists: three ready US exits or this step
-      # fails. A failed step skips the click step below by default, so a pool
-      # that is broken or short of exits writes no click row at all, and the
-      # pool report artifact says why. Bounded at three minutes.
+      # The refusal, before Chrome exists: as many ready US exits as the dispatch
+      # asked the pool for — the saved target, capped by the client's own
+      # live-exit limit — or this step fails. A failed step skips the click step
+      # below by default, so a pool that is broken or short of exits writes no
+      # click row at all, and the pool report artifact says why. Bounded at one
+      # handshake per requested exit: three minutes at three, five at five.
       #
       # On a refusal the client's own log is printed too: the report names the
       # verdict, but only the log says which refills it spent and what the relay
       # answered. Last 40 lines, labelled, and the gate's exit code survives.
       - name: Wait for the exit pool
         if: env.TUXLER_ENABLED == 'true'
+        env:
+          # Named here as well as in the job's env because this is the step that
+          # reads it: the gate's required count is this target, capped by the
+          # limit the client reports.
+          TUXLER_POOL_TARGET: ${{ inputs.poolTarget }}
         run: |
           status=0
           node --import tsx scripts/browser-pool-gate.mjs || status=$?

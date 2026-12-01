@@ -18,7 +18,11 @@ import {
   exitContextProxy,
   launchOptionsFor,
 } from "./browser-egress.mjs";
-import { POOL_GATE_MIN_READY, POOL_REPORT_PATH } from "./browser-pool-gate.mjs";
+import {
+  gateTimeoutMs,
+  POOL_REPORT_PATH,
+  requestedTarget,
+} from "./browser-pool-gate.mjs";
 
 /**
  * The browser-check workflow is a contract with a file this test cannot run: a
@@ -584,7 +588,20 @@ test("the client starts before the clicks and the gate fails before them", () =>
   const gate = step(POOL_GATE);
   assert.match(gate, /if: env\.TUXLER_ENABLED == 'true'/);
   assert.match(gate, /node --import tsx scripts\/browser-pool-gate\.mjs/, "the gate is a script, not a sleep");
-  assert.equal(POOL_GATE_MIN_READY, 3, "three ready exits is the gate");
+  // The count is the run's own target, not a fixed three (ticket 21): the step
+  // hands the gate the size the dispatch asked for, and the bound follows it.
+  assert.match(
+    gate,
+    /TUXLER_POOL_TARGET: \$\{\{ inputs\.poolTarget \}\}/,
+    "the gate is told how many exits this run asked the pool for",
+  );
+  assert.equal(
+    requestedTarget({ TUXLER_POOL_TARGET: "5" }),
+    5,
+    "a five-exit run requires five, not three",
+  );
+  assert.equal(gateTimeoutMs(5), 300_000, "and waits five handshakes for them");
+  assert.equal(gateTimeoutMs(3), 180_000, "a three-exit target keeps the old three minutes");
 
   const order = [POOL_START, POOL_GATE, "Click every target"].map((name) =>
     WORKFLOW.indexOf(`      - name: ${name}\n`),
