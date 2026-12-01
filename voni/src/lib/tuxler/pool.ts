@@ -480,7 +480,10 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
 
   const idle = (): Entry | undefined => {
     const ready = [...entries.values()].filter(
-      (entry) => !entry.leased && entry.exit.state === "ready",
+      // A parent exit is structure, not supply: a child session dials the relay
+      // through it, so leasing it would hand a Click the control path under a
+      // child that both reports still call ready.
+      (entry) => !entry.leased && entry.exit.state === "ready" && !isLink(entry),
     );
     if (ready.length === 0) return undefined;
     const at =
@@ -490,6 +493,10 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
     return ready[(at + 1) % ready.length];
   };
 
+  /**
+   * Every live exit the pool holds, parents included: a parent's port really does
+   * answer, which is why the probe counted five. It is simply never leased.
+   */
   const readyCount = (): number => {
     let count = 0;
     for (const entry of entries.values()) {

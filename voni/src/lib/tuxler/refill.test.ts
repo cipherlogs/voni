@@ -19,6 +19,7 @@ import { FakeRelay, type FakeChange } from "./fake-relay";
 import { startSession, type TuxlerSession } from "./control";
 import {
   POOL_DEPTH,
+  POOL_NO_PROGRESS_REFILLS,
   POOL_PACE_BURST,
   POOL_SILENCE_MS,
   PoolUnavailableError,
@@ -568,6 +569,165 @@ test("a child session opens while the pool is short, not only when every bucket 
           "the child opened while the tree still had budget, not after exhaustion",
         );
       }
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+});
+
+test("a parent exit is never leased, even when every child exit is taken", async () => {
+  await withRelay({ changes: distinctChanges(14), tunnelHosts: TUNNELS }, async (relay) => {
+    const session = await connect(relay);
+    const links: BucketLink[] = [];
+    const pool = makePool(relay, session, {
+      target: 5,
+      sessions: 5,
+      depth: POOL_DEPTH,
+      acquireWaitMs: 250,
+      openSession: childSessions(relay, links),
+    });
+    try {
+      pool.start();
+      const filled = await waitFor(pool, (seen) => seen.ready === 5, 15_000);
+      const parent = filled.exits.find((exit) => exit.ip === links[0]!.exitIp);
+      assert.ok(parent, "the exit the child sessions dial through is named in the pool");
+
+      const leased = new Set<string>();
+      for (let click = 0; click < 4; click += 1) {
+        const lease = await pool.acquire();
+        assert.notEqual(lease.exitId, parent.exitId, "a Click is never handed the parent exit");
+        leased.add(lease.exitId);
+      }
+      assert.equal(leased.size, 4, "four Clicks, four different child exits");
+      assert.equal(pool.snapshot().ready, 1, "only the parent is left, and it is not supply");
+
+      await assert.rejects(pool.acquire({ waitMs: 200 }), (error: unknown) => {
+        assert.ok(error instanceof PoolUnavailableError);
+        assert.equal(error.reason, "not-ready", "a parent exit is never leased, so the wait fails");
+        return true;
+      });
+      assert.equal(relay.stats().changeRequests, 5, "no lease spent a change");
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+});
+
+test("releasing a child exit leaves its parent alive and ready", async () => {
+  await withRelay({ changes: distinctChanges(6), tunnelHosts: TUNNELS }, async (relay) => {
+    const session = await connect(relay);
+    const links: BucketLink[] = [];
+    const pool = makePool(relay, session, {
+      target: 2,
+      sessions: 2,
+      depth: POOL_DEPTH,
+      openSession: childSessions(relay, links),
+    });
+    try {
+      pool.start();
+      const filled = await waitFor(pool, (seen) => seen.ready === 2);
+      const parent = filled.exits.find((exit) => exit.ip === links[0]!.exitIp);
+      assert.ok(parent);
+
+      const lease = await pool.acquire();
+      assert.notEqual(lease.exitId, parent.exitId, "the Click took the child, not the link");
+      await pool.release(lease.exitId, "good");
+
+      const after = pool.snapshot();
+      const alive = after.exits.find((exit) => exit.exitId === parent.exitId);
+      assert.ok(alive, "the parent survives the child's release");
+      assert.equal(alive.status, "ready");
+      assert.equal(after.buckets.length, 2, "the child session behind it is still up");
+      assert.equal(
+        await addressSeenBy(parent.localPort, 500),
+        parent.ip,
+        "the parent still answers a real request through its own port",
+      );
+
+      const again = await pool.acquire();
+      assert.equal(again.exitId, lease.exitId, "the released child came back, warm");
+      await pool.release(again.exitId, "good");
+      assert.equal(relay.stats().changeRequests, 2, "neither release spent a change");
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+});
+
+test("the no-progress park still fires with five sessions", async () => {
+  await withRelay({ changes: [{ kind: "not-available" }], tunnelHosts: TUNNELS }, async (relay) => {
+    const session = await connect(relay);
+    const pool = makePool(relay, session, {
+      target: 5,
+      sessions: 5,
+      depth: POOL_DEPTH,
+      noProgressRefills: POOL_NO_PROGRESS_REFILLS,
+      retryDelayMs: 10,
+      paceCooldownMs: 10,
+      openSession: childSessions(relay),
+    });
+    try {
+      pool.start();
+      const parked = await waitFor(pool, (seen) => seen.parked, 10_000);
+      assert.equal(parked.ready, 0);
+      assert.equal(parked.parked, true, "five sessions must still park rather than spin");
+      assert.equal(parked.parkedFor, "hard");
+      assert.equal(
+        parked.refills,
+        POOL_NO_PROGRESS_REFILLS,
+        "the valve stops at its own threshold",
+      );
+      assert.equal(
+        relay.stats().changeRequests,
+        POOL_NO_PROGRESS_REFILLS,
+        "five sessions do not multiply the spend",
+      );
+      assert.equal(parked.lastError?.reason, "not-available", "the park names the refusal");
+      assert.match(parked.lastError?.message ?? "", /no exit was accepted in 8 refill\(s\) in a row/);
+    } finally {
+      await pool.close();
+      session.stop();
+    }
+  });
+});
+
+test("trimming keeps the last link of a live bucket", async () => {
+  await withRelay({ changes: distinctChanges(8), tunnelHosts: TUNNELS }, async (relay) => {
+    const session = await connect(relay);
+    const links: BucketLink[] = [];
+    const pool = makePool(relay, session, {
+      target: 2,
+      sessions: 3,
+      depth: POOL_DEPTH,
+      openSession: childSessions(relay, links),
+    });
+    try {
+      pool.start();
+      await waitFor(pool, (seen) => seen.ready === 2);
+
+      // A lease drops the pool below its refill threshold, so the next refill grows
+      // past the target and trimming has something to close.
+      const lease = await pool.acquire();
+      const grown = await waitFor(pool, (seen) => seen.total === 3);
+      assert.equal(relay.stats().changeRequests, 3, "the third session paid for the third exit");
+      const parent = grown.exits.find((exit) => exit.ip === links[0]!.exitIp);
+      assert.ok(parent, "the root's exit carries the child sessions");
+
+      await pool.release(lease.exitId, "good");
+      const trimmed = await waitFor(pool, (seen) => seen.total === 2, 2_000);
+      assert.ok(
+        trimmed.exits.some((exit) => exit.exitId === parent.exitId),
+        "trimming never drops the last link of a live bucket",
+      );
+      assert.equal(
+        await addressSeenBy(parent.localPort, 500),
+        parent.ip,
+        "the parent's port still answers after the trim",
+      );
+      assert.equal(trimmed.buckets.length, 3, "every child session behind it is still up");
     } finally {
       await pool.close();
       session.stop();
