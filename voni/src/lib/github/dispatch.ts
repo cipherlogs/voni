@@ -330,21 +330,27 @@ function refuse(reason: string): DispatchOutcome {
 }
 
 /**
- * Restart's first half: cancel one OS's running Segment and prove it stopped.
+ * Cancel one kind of run by name, and prove it stopped.
  *
  * A dispatch answers 204 with no body, so nothing in a dispatch names the run
  * it started. The run is found the same way a reader finds it on the workflow
- * page: by the run name the workflow sets per OS (`browserCheckRunName`) and
- * by a status that is not terminal. Both queued and in-progress runs count —
- * cancelling only the one that is clicking would let a queued sibling start
- * the moment it finishes, which is exactly the second Segment a Restart must
- * prevent.
+ * page: by the display title the workflow sets per operating system and by a
+ * status that is not terminal. Both queued and in-progress runs count —
+ * cancelling only the one that is running would let a queued sibling start the
+ * moment it finishes, which is exactly the second run the caller must prevent.
  *
  * A cancel request is not a cancellation. GitHub answers 202 and the run sits
  * in `cancelling` (or ignores the request entirely until a runner checks in),
- * so this waits, reads, and only reports success when every run it asked to
+ * so this waits, reads, and only reports a stop when every run it asked to
  * stop is terminal. The wait is bounded; on the bound the caller is told what
- * is still running and must not dispatch.
+ * is still running, and whether that is a failure is the caller's decision:
+ * a Restart must not dispatch a replacement, a Stop writes its hold anyway.
+ *
+ * Two callers share this: a Restart cancels one OS's `browser-check.yml` run so
+ * it can replace it, a Stop cancels one OS's `tuxler-pool.yml` run so it can
+ * end it. They differ only in the workflow, the run name and the wording — and
+ * every sentence about work left undone has to differ, because Restart's
+ * sentences end ", so no replacement was dispatched", which a Stop never did.
  */
 export function browserCheckRunName(os: RunnerOs): string {
   return `Browser check (${os})`;
@@ -397,15 +403,68 @@ export type CancelDeps = {
   pollIntervalMs?: number;
 };
 
+/** Restart cancels in order to replace; Stop cancels in order to end. */
+export type CancelOperation = "restart" | "stop";
+
 /**
- * `cancelled: false` means nothing was running and nothing was waited for.
- * Every failure names the cancel step; `stillRunning` is empty only when the
- * client could not even find out what was running.
+ * The few sentence fragments that may differ between the two operations.
+ *
+ * Everything else — the token, the headers, the ceilings, the status split —
+ * is shared, so only these are named here. `unresolved` follows a failure that
+ * leaves it unknown whether the runs stopped; `unconfirmed` follows the bound
+ * when no stop was observed in time.
  */
-export type CancelOutcome =
-  | { ok: true; cancelled: false; runIds: [] }
-  | { ok: true; cancelled: true; runIds: number[] }
-  | { ok: false; step: "cancel"; error: string; stillRunning: number[] };
+const CANCEL_WORDING: Record<
+  CancelOperation,
+  { unresolved: string; unconfirmed: string }
+> = {
+  restart: {
+    // A Restart cancelled in order to dispatch a replacement, and did not.
+    unresolved: ", so no replacement was dispatched.",
+    unconfirmed: ", so no replacement was dispatched.",
+  },
+  stop: {
+    // A Stop dispatches nothing, so it can only say what is still true.
+    unresolved: ", so the pool may still be running.",
+    unconfirmed: ", so it is still cancelling.",
+  },
+};
+
+/**
+ * What a caller names about its own runs. The repository and the token are
+ * shared: one PAT cancels every workflow in it.
+ */
+export type CancelRunRequest = {
+  /** The workflow file whose runs are searched. */
+  workflowFile: string;
+  /** The display title the workflow sets, which is how its runs are found. */
+  runName: string;
+  /** Selects the wording; a Restart replaces, a Stop ends. */
+  operation: CancelOperation;
+  /** The noun in every sentence, e.g. "ubuntu browser check". */
+  subject: string;
+};
+
+/**
+ * `nothing-running` means nothing was active and nothing was waited for.
+ * `stopped` means every run that was asked to stop is terminal. `cancelling`
+ * means the cancel was issued but the stop was not observed within the bound;
+ * the caller decides whether that is a failure. A `failed` outcome names the
+ * cancel step, and `stillRunning` is empty only when the client could not even
+ * find out what was running.
+ */
+export type CancelRunsOutcome =
+  | { ok: true; state: "nothing-running"; runIds: [] }
+  | { ok: true; state: "stopped"; runIds: number[] }
+  | {
+      ok: true;
+      state: "cancelling";
+      runIds: number[];
+      stillRunning: number[];
+      /** The bound sentence, already redacted. */
+      message: string;
+    }
+  | { ok: false; state: "failed"; error: string; stillRunning: number[] };
 
 type GithubRun = {
   id?: unknown;
@@ -413,20 +472,21 @@ type GithubRun = {
   display_title?: unknown;
 };
 
-export async function cancelBrowserCheckRuns(
-  os: RunnerOs,
+export async function cancelRunsByName(
+  request: CancelRunRequest,
   deps: CancelDeps = {},
-): Promise<CancelOutcome> {
+): Promise<CancelRunsOutcome> {
+  const { workflowFile, runName, operation, subject } = request;
+  const wording = CANCEL_WORDING[operation];
   const readSecret = deps.readSecret ?? secret;
   const token = await readSecret(BROWSER_CHECK_TOKEN_ENV);
   if (!token) {
     // The same token dispatches and cancels. Without it GitHub cannot be asked
-    // to stop anything, so a Restart refuses rather than stacking a run on top
-    // of one it cannot see.
+    // to stop anything, so the caller refuses rather than assuming a stop.
     return {
       ok: false,
-      step: "cancel",
-      error: `A running ${os} browser check cannot be cancelled without ${BROWSER_CHECK_TOKEN_ENV}, so no replacement was dispatched.`,
+      state: "failed",
+      error: `A running ${subject} cannot be cancelled without ${BROWSER_CHECK_TOKEN_ENV}${wording.unresolved}`,
       stillRunning: [],
     };
   }
@@ -434,11 +494,14 @@ export async function cancelBrowserCheckRuns(
   const fetcher = deps.fetcher ?? fetch;
   const base = `https://api.github.com/repos/${BROWSER_CHECK_REPO}`;
   // The same headers the dispatch sends: a cancel is a GitHub call too.
-  const headers = githubHeaders(token, "voni-restart");
+  const headers = githubHeaders(token, `voni-${operation}`);
 
-  const fail = (sentence: string, stillRunning: number[] = []): CancelOutcome => ({
+  const fail = (
+    sentence: string,
+    stillRunning: number[] = [],
+  ): CancelRunsOutcome => ({
     ok: false,
-    step: "cancel",
+    state: "failed",
     error: redact(sentence, token),
     stillRunning,
   });
@@ -446,7 +509,7 @@ export async function cancelBrowserCheckRuns(
   let listed: Response;
   try {
     listed = await fetcher(
-      `${base}/actions/workflows/${BROWSER_CHECK_WORKFLOW_FILE}/runs?per_page=${RUNS_PER_PAGE}`,
+      `${base}/actions/workflows/${workflowFile}/runs?per_page=${RUNS_PER_PAGE}`,
       {
         method: "GET",
         headers,
@@ -456,7 +519,7 @@ export async function cancelBrowserCheckRuns(
     );
   } catch (error) {
     return fail(
-      `Could not reach GitHub to find the running ${os} browser check: ${messageOf(error)}`,
+      `Could not reach GitHub to find the running ${subject}: ${messageOf(error)}`,
     );
   }
 
@@ -465,18 +528,18 @@ export async function cancelBrowserCheckRuns(
     const shared = githubRefusal(listed.status, {
       tokenEnv: BROWSER_CHECK_TOKEN_ENV,
       repo: BROWSER_CHECK_REPO,
-      operation: `the ${os} browser check cancel`,
+      operation: `the ${subject} cancel`,
       detail,
     });
     if (shared !== null) return fail(shared);
     switch (listed.status) {
       case 404:
         return fail(
-          `GitHub could not find ${BROWSER_CHECK_WORKFLOW_FILE} on ${BROWSER_CHECK_REPO} (404), so a running ${os} browser check cannot be found.${detail}`,
+          `GitHub could not find ${workflowFile} on ${BROWSER_CHECK_REPO} (404), so a running ${subject} cannot be found.${detail}`,
         );
       default:
         return fail(
-          `GitHub returned HTTP ${listed.status} while looking for the running ${os} browser check, so no replacement was dispatched.${detail}`,
+          `GitHub returned HTTP ${listed.status} while looking for the running ${subject}${wording.unresolved}${detail}`,
         );
     }
   }
@@ -485,31 +548,24 @@ export async function cancelBrowserCheckRuns(
     | { workflow_runs?: unknown }
     | null;
   if (!payload || !Array.isArray(payload.workflow_runs)) {
-    return fail(
-      `GitHub's run list could not be read, so no replacement was dispatched.`,
-    );
+    return fail(`GitHub's run list could not be read${wording.unresolved}`);
   }
 
-  const title = browserCheckRunName(os);
   const active: number[] = [];
   for (const entry of payload.workflow_runs) {
     if (!entry || typeof entry !== "object") {
-      return fail(
-        `GitHub's run list could not be read, so no replacement was dispatched.`,
-      );
+      return fail(`GitHub's run list could not be read${wording.unresolved}`);
     }
     const run = entry as GithubRun;
     if (typeof run.id !== "number" || typeof run.status !== "string") {
-      return fail(
-        `GitHub's run list could not be read, so no replacement was dispatched.`,
-      );
+      return fail(`GitHub's run list could not be read${wording.unresolved}`);
     }
-    if (run.display_title !== title) continue;
+    if (run.display_title !== runName) continue;
     if (!TERMINAL_RUN_STATUSES.has(run.status)) active.push(run.id);
   }
 
   if (active.length === 0) {
-    return { ok: true, cancelled: false, runIds: [] };
+    return { ok: true, state: "nothing-running", runIds: [] };
   }
 
   for (const [index, runId] of active.entries()) {
@@ -523,7 +579,7 @@ export async function cancelBrowserCheckRuns(
       });
     } catch (error) {
       return fail(
-        `Could not reach GitHub to cancel the ${os} browser check: ${messageOf(error)}`,
+        `Could not reach GitHub to cancel the ${subject}: ${messageOf(error)}`,
         active.slice(index),
       );
     }
@@ -540,12 +596,12 @@ export async function cancelBrowserCheckRuns(
     const shared = githubRefusal(response.status, {
       tokenEnv: BROWSER_CHECK_TOKEN_ENV,
       repo: BROWSER_CHECK_REPO,
-      operation: `the ${os} browser check cancel`,
+      operation: `the ${subject} cancel`,
       detail,
     });
     if (shared !== null) return fail(shared, active.slice(index));
     return fail(
-      `GitHub returned HTTP ${response.status} when asked to cancel the ${os} browser check.${detail}`,
+      `GitHub returned HTTP ${response.status} when asked to cancel the ${subject}.${detail}`,
       active.slice(index),
     );
   }
@@ -556,17 +612,25 @@ export async function cancelBrowserCheckRuns(
   const pollIntervalMs = Math.max(1, deps.pollIntervalMs ?? CANCEL_POLL_INTERVAL_MS);
   const waitTimeoutMs = deps.waitTimeoutMs ?? CANCEL_WAIT_TIMEOUT_MS;
   const attempts = Math.max(1, Math.ceil(waitTimeoutMs / pollIntervalMs));
+  const startedAt = Date.now();
 
   let stillRunning: number[] = [];
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     stillRunning = [];
+    // A read may not outlive the ceiling either: the attempt count bounds the
+    // sleeps, and this bounds the reads, so the whole wait stays inside the
+    // caller's budget even when GitHub is slow to answer.
+    const timeout = Math.max(
+      1,
+      Math.min(CANCEL_TIMEOUT_MS, waitTimeoutMs - (Date.now() - startedAt)),
+    );
     for (const runId of active) {
       let stopped = false;
       try {
         const response = await fetcher(`${base}/actions/runs/${runId}`, {
           method: "GET",
           headers,
-          signal: AbortSignal.timeout(CANCEL_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeout),
           cache: "no-store",
         });
         if (response.status === 404) {
@@ -584,15 +648,68 @@ export async function cancelBrowserCheckRuns(
     }
 
     if (stillRunning.length === 0) {
-      return { ok: true, cancelled: true, runIds: active };
+      return { ok: true, state: "stopped", runIds: active };
     }
     if (attempt < attempts - 1) await sleep(pollIntervalMs);
   }
 
-  return fail(
-    `The ${os} browser check did not stop within ${Math.round(waitTimeoutMs / 1_000)} seconds of the cancel request, so no replacement was dispatched. Runs still active: ${stillRunning.join(", ")}.`,
+  // The cancel was issued and the bound expired. Whether that is a failure
+  // belongs to the caller: a Restart must not replace what may still be
+  // clicking, a Stop records the hold either way.
+  return {
+    ok: true,
+    state: "cancelling",
+    runIds: active,
     stillRunning,
+    message: redact(
+      `The ${subject} did not stop within ${Math.round(waitTimeoutMs / 1_000)} seconds of the cancel request${wording.unconfirmed} Runs still active: ${stillRunning.join(", ")}.`,
+      token,
+    ),
+  };
+}
+
+/** What a Restart spends: one OS's browser check, cancelled so it can be replaced. */
+export type CancelOutcome =
+  | { ok: true; cancelled: false; runIds: [] }
+  | { ok: true; cancelled: true; runIds: number[] }
+  | { ok: false; step: "cancel"; error: string; stillRunning: number[] };
+
+export async function cancelBrowserCheckRuns(
+  os: RunnerOs,
+  deps: CancelDeps = {},
+): Promise<CancelOutcome> {
+  const outcome = await cancelRunsByName(
+    {
+      workflowFile: BROWSER_CHECK_WORKFLOW_FILE,
+      runName: browserCheckRunName(os),
+      operation: "restart",
+      subject: `${os} browser check`,
+    },
+    deps,
   );
+
+  switch (outcome.state) {
+    case "nothing-running":
+      return { ok: true, cancelled: false, runIds: [] };
+    case "stopped":
+      return { ok: true, cancelled: true, runIds: outcome.runIds };
+    case "cancelling":
+      // A Restart must not dispatch while the old run may still be clicking, so
+      // an unobserved stop is a failure here — the opposite of a Stop's answer.
+      return {
+        ok: false,
+        step: "cancel",
+        error: outcome.message,
+        stillRunning: outcome.stillRunning,
+      };
+    case "failed":
+      return {
+        ok: false,
+        step: "cancel",
+        error: outcome.error,
+        stillRunning: outcome.stillRunning,
+      };
+  }
 }
 
 
@@ -736,6 +853,148 @@ export async function dispatchPoolHold(
       [POOL_HOLD_INPUTS.enabled]: input.enabled ? "true" : "false",
     },
   });
+}
+
+/**
+ * How long a Stop waits for GitHub to confirm the cancellations.
+ *
+ * All three systems are asked at once, so this is the whole Stop's budget, not
+ * one system's: it is shorter than a Restart's sixty seconds precisely so the
+ * operator's Stop still fits inside one request. Past it the answer is
+ * "cancelling", not a failure — the hold is written either way.
+ */
+export const POOL_STOP_WAIT_TIMEOUT_MS = 15_000;
+
+/** The three answers a Stop can observe, all of them successes. */
+export type PoolStopState = "stopped" | "cancelling" | "nothing-running";
+
+/**
+ * One operating system's stop, already worded. The caller reports the systems
+ * separately, so it must not have to re-derive which one failed and why.
+ */
+export type PoolRunStop =
+  | {
+      ok: true;
+      state: PoolStopState;
+      os: RunnerOs;
+      /** The pool run's display title, which is how it was found. */
+      runName: string;
+      runIds: number[];
+      /** The operator's sentence for this system, already redacted. */
+      message: string;
+    }
+  | {
+      ok: false;
+      state: "failed";
+      os: RunnerOs;
+      runName: string;
+      /** The operator's sentence for this system, already redacted. */
+      error: string;
+      stillRunning: number[];
+    };
+
+export type PoolStopOutcome = {
+  /** One entry per operating system, in `RUNNER_OS_VALUES` order. */
+  results: PoolRunStop[];
+  /** False only when some system's cancellation could not be asked for. */
+  ok: boolean;
+  /** One sentence over all three, so a caller need not re-derive text. */
+  message: string;
+};
+
+/** Turn the shared cancel's answer into this operating system's stop. */
+function poolRunStop(os: RunnerOs, outcome: CancelRunsOutcome): PoolRunStop {
+  const runName = poolHoldRunName(os);
+  switch (outcome.state) {
+    case "nothing-running":
+      return {
+        ok: true,
+        state: "nothing-running",
+        os,
+        runName,
+        runIds: [],
+        message: `Nothing was running for the ${os} pool.`,
+      };
+    case "stopped":
+      return {
+        ok: true,
+        state: "stopped",
+        os,
+        runName,
+        runIds: outcome.runIds,
+        message: `The ${os} pool run stopped.`,
+      };
+    case "cancelling":
+      // Still shutting down is a success with a named warning: nothing will
+      // dispatch this system again, which is what Stop promised.
+      return {
+        ok: true,
+        state: "cancelling",
+        os,
+        runName,
+        runIds: outcome.runIds,
+        message: outcome.message,
+      };
+    case "failed":
+      return {
+        ok: false,
+        state: "failed",
+        os,
+        runName,
+        error: outcome.error,
+        stillRunning: outcome.stillRunning,
+      };
+  }
+}
+
+/**
+ * Stop the pool: cancel every operating system's pool run, all at once.
+ *
+ * Nothing here dispatches, so no sentence may claim a replacement was not
+ * dispatched — the sentences come from the stop wording. The three systems are
+ * independent, so one refusal must not hide the other two: `Promise.allSettled`
+ * means every system is always attempted and always reported.
+ */
+export async function stopPoolRuns(
+  deps: CancelDeps = {},
+): Promise<PoolStopOutcome> {
+  const cancelled = await Promise.allSettled(
+    RUNNER_OS_VALUES.map((os) =>
+      cancelRunsByName(
+        {
+          workflowFile: POOL_HOLD_WORKFLOW_FILE,
+          runName: poolHoldRunName(os),
+          operation: "stop",
+          subject: `${os} pool hold`,
+        },
+        // The stop's ceiling replaces the restart's for every system. An
+        // injected one still wins, because no test should wait fifteen seconds.
+        { ...deps, waitTimeoutMs: deps.waitTimeoutMs ?? POOL_STOP_WAIT_TIMEOUT_MS },
+      ),
+    ),
+  );
+
+  const results = cancelled.map((entry, index) => {
+    const os = RUNNER_OS_VALUES[index]!;
+    if (entry.status === "fulfilled") return poolRunStop(os, entry.value);
+    // Unreachable in practice: the client turns every refusal into a sentence.
+    // The rejection's reason is deliberately not echoed — it is not redacted,
+    // and no string this module returns may carry the token.
+    return poolRunStop(os, {
+      ok: false,
+      state: "failed",
+      error: `The ${os} pool hold could not be cancelled: the cancel client failed unexpectedly.`,
+      stillRunning: [],
+    });
+  });
+
+  return {
+    ok: results.every((result) => result.ok),
+    results,
+    message: results
+      .map((result) => (result.ok ? result.message : result.error))
+      .join(" "),
+  };
 }
 
 export async function dispatchBrowserCheck(
