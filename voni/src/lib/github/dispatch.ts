@@ -1,6 +1,8 @@
 import { secret } from "@/lib/env";
 import { RUNNER_OS_VALUES, type RunnerOs } from "@/lib/email/runner-os";
 import {
+  PROXY_HOLD_MAX_MINUTES,
+  PROXY_HOLD_MIN_MINUTES,
   PROXY_POOL_MAX,
   PROXY_POOL_MIN,
   parseProxyPoolTarget,
@@ -755,9 +757,10 @@ export const POOL_HOLD_INPUTS = {
  * How long one hold may last. The floor keeps a start from being a no-op that
  * spends a change; the ceiling is what the workflow's `timeout-minutes` is
  * sized above, so a hold can never be asked for longer than the job can live.
+ * The numbers are the proxy policy's, which is what Start validates against.
  */
-export const POOL_HOLD_MIN_MINUTES = 5;
-export const POOL_HOLD_MAX_MINUTES = 120;
+export const POOL_HOLD_MIN_MINUTES = PROXY_HOLD_MIN_MINUTES;
+export const POOL_HOLD_MAX_MINUTES = PROXY_HOLD_MAX_MINUTES;
 
 export type PoolHoldInput = {
   /** Which runner holds exits: `ubuntu`, `windows` or `macos`. */

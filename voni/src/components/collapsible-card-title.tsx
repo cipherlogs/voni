@@ -17,16 +17,19 @@ export type CollapsibleCardTitleProps = {
   icon: React.ReactNode;
   /** Stable id for the toggle; the card's own `data-testid` names it. */
   testId: string;
+  /** Heading level: `/email` cards sit under a page section, so they pass 3. */
+  level?: 2 | 3 | 4;
   children: React.ReactNode;
 };
 
 export function CollapsibleCardTitle({
   icon,
   testId,
+  level,
   children,
 }: CollapsibleCardTitleProps) {
   return (
-    <CardTitle as="h3" className="flex min-w-0 items-center gap-2">
+    <CardTitle level={level} className="flex min-w-0 items-center gap-2">
       <span className="text-muted-foreground" aria-hidden>
         {icon}
       </span>

@@ -163,13 +163,14 @@ test("headings nest page -> section -> card, never inverted", () => {
     "card titles are rendered by the cards, at the card level",
   );
 
-  // The card title is an h3 by default, so no card can silently become a
-  // second section heading.
-  assert.match(card, /as: Tag = "h3"/, "CardTitle defaults to h3");
+  // CardTitle defaults to h2 — a card outside `/email` is still its own
+  // section — and the `/email` cards opt into the card level explicitly, so the
+  // console nests h1 → h2 section → h3 card without changing another route.
+  assert.match(card, /level = 2/, "CardTitle defaults to h2");
   assert.match(
     collapsibleTitle,
-    /<CardTitle as="h3"/,
-    "the folding card title is a card-level heading",
+    /level=\{level\}/,
+    "the folding card title forwards the level it is given",
   );
   for (const name of [
     "pace-card.tsx",
@@ -177,13 +178,17 @@ test("headings nest page -> section -> card, never inverted", () => {
     "proxy-card.tsx",
     "targets-card.tsx",
     "rotation-card.tsx",
-    "burst-card.tsx",
     "affiliate-control-panel.tsx",
-    "github-source-card.tsx",
+    "source-card.tsx",
   ]) {
+    assert.match(
+      component(name),
+      /level=\{3\}/,
+      `${name} renders its card title one level under the section`,
+    );
     assert.doesNotMatch(
       component(name),
-      /<CardTitle[^>]*as="h2"/,
+      /<CardTitle[^>]*level=\{2\}/,
       `${name} must not render a card title at the section level`,
     );
   }
@@ -236,6 +241,7 @@ test("pool state appears exactly once: the pool section", () => {
   for (const field of [
     "pool.hold",
     "pool.live",
+    "pool.parked",
     "pool.effectiveLimit",
     "pool.ready",
     "pool.exits",

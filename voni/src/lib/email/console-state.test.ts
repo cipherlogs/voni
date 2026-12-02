@@ -55,6 +55,7 @@ function config(overrides: Partial<SourceConfig> = {}): SourceConfig {
 function exit(ip: string, city: string | null = "Austin") {
   return {
     ip,
+    port: 40_000 + Number(ip.split(".").at(-1)),
     country: "US",
     asn: "7018",
     city,
@@ -461,6 +462,73 @@ test("a Grafana read that failed names the gap instead of counting it as zero", 
   assert.equal(state.sources.grafana.clicksPerDay, null);
   assert.equal(state.pace.configured, state.volume.clicksPerDay);
   assert.match(state.volume.basis, /Grafana[\s\S]*could not be read/);
+});
+
+test("each source's 24-hour total is its own, and a scope never rescales it", () => {
+  // US 26/28. The page shows one 24-hour total per scope: Grafana's own, GitHub's
+  // own, and the selected scope in the activity surface. Selecting a scope must
+  // not move another source's total.
+  const all = deriveConsoleState(rows());
+  const githubScope = deriveConsoleState(
+    rows({ scope: "github", scopeTotals: totals(5_000) }),
+  );
+  const grafanaScope = deriveConsoleState(
+    rows({ scope: "grafana", scopeTotals: totals(9_999) }),
+  );
+
+  assert.equal(all.sources.grafana.clicksLast24h, 3_500);
+  assert.equal(all.sources.github.clicksLast24h, 124);
+  assert.equal(
+    githubScope.sources.github.clicksLast24h,
+    all.sources.github.clicksLast24h,
+    "the GitHub total is the runner window, not the selected scope's aggregate",
+  );
+  assert.equal(
+    githubScope.sources.grafana.clicksLast24h,
+    3_500,
+    "a GitHub scope leaves Grafana's total alone",
+  );
+  assert.equal(
+    grafanaScope.sources.github.clicksLast24h,
+    124,
+    "a Grafana scope leaves the GitHub total alone",
+  );
+  assert.notEqual(
+    grafanaScope.sources.github.clicksLast24h,
+    grafanaScope.clicks.totals.total,
+    "the source total is not read off the activity scope's total",
+  );
+});
+
+test("the derived pool carries the park, and its cause", () => {
+  const parked = deriveConsoleState(
+    rows({
+      proxyHealth: {
+        state: "reported",
+        source: "live",
+        health: health({ parked: true, parkedFor: "quota", pool: [] }),
+      },
+    }),
+  );
+  assert.equal(
+    parked.pool.parked,
+    "quota",
+    "a parked pool is a state the card renders, not a silent stall",
+  );
+
+  const hard = deriveConsoleState(
+    rows({
+      proxyHealth: {
+        state: "reported",
+        source: "live",
+        health: health({ parked: true, parkedFor: "hard", pool: [] }),
+      },
+    }),
+  );
+  assert.equal(hard.pool.parked, "hard");
+
+  const cleared = deriveConsoleState(rows());
+  assert.equal(cleared.pool.parked, null, "clearing the park clears the state");
 });
 
 test("a scope filters totals without changing them", () => {

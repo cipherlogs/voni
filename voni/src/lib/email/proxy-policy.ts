@@ -29,6 +29,14 @@ export const PROXY_POOL_MAX = 8;
 export const PROXY_POOL_TARGET_DEFAULT = 5;
 /** Where the console finds the running client's control API. */
 export const PROXY_HEALTH_URL_ENV = "TUXLER_CONTROL_URL";
+/** The shortest hold the workflow accepts; below it a start spends a change for nothing. */
+export const PROXY_HOLD_MIN_MINUTES = 5;
+/** The longest hold the workflow's timeout is sized above. */
+export const PROXY_HOLD_MAX_MINUTES = 120;
+/** What Start holds when the operator does not choose. */
+export const PROXY_HOLD_DEFAULT_MINUTES = 30;
+/** The durations the Start control offers; every one is inside 5–120. */
+export const PROXY_HOLD_CHOICES = [15, 30, 60, 120] as const;
 
 export type ProxyCountry = typeof PROXY_COUNTRY;
 
@@ -40,6 +48,12 @@ export interface ProxySettings {
 /** One ready exit, as `/health` reports it. */
 export interface ProxyExitView {
   ip: string;
+  /**
+   * The relay port the exit answers through. Two exits can share an address and
+   * a city (`172.56.16.27` Chicago was measured twice), so the port is what
+   * makes five rows countable. Null when an older report did not carry one.
+   */
+  port: number | null;
   country: string;
   asn: string | null;
   city: string | null;
@@ -62,8 +76,7 @@ export interface ProxyFailureView {
   message: string;
 }
 
-/** The part of `/health` the card reads. Extra fields from the client are ignored. */
-export interface ProxyHealthData {
+/** The part of `/health` the card reads. Extra fields from the client are ignored. */export interface ProxyHealthData {
   ok: boolean;
   ready: boolean;
   pool: ProxyExitView[];
@@ -72,6 +85,13 @@ export interface ProxyHealthData {
   refills?: number | null;
   reconnects: number;
   lastError: ProxyFailureView | null;
+  /**
+   * Whether the pool stopped refilling on purpose, and why: `quota` is a spent
+   * change budget, `hard` a refusal another change cannot fix. Absent is "not
+   * parked"; a parked pool must never render as merely idle.
+   */
+  parked?: boolean;
+  parkedFor?: ProxyParkedFor;
   /**
    * The pool's own ceiling: how many live exits it can hold. The client states
    * it in `/health`, and a stored report carries the same number in its
@@ -90,6 +110,9 @@ export interface ProxyHealthData {
 /** Where a reported pool came from: the live client, or the last push. */
 export type ProxyHealthSource = "live" | "report";
 
+/** Why a pool stopped refilling: a spent budget, or a refusal no change fixes. */
+export type ProxyParkedFor = "quota" | "hard" | null;
+
 /** What the server read, before it becomes a sentence. */
 export type ProxyHealthRead =
   | { state: "unconfigured" }
@@ -104,7 +127,12 @@ export type ProxyHealthRead =
       runnerOs: RunnerOs;
     };
 
-export type ProxyStatus = "ok" | "client-down" | "short-of-exits" | "out-of-quota";
+export type ProxyStatus =
+  | "ok"
+  | "parked"
+  | "client-down"
+  | "short-of-exits"
+  | "out-of-quota";
 
 /**
  * A stored report older than this is labelled stale. The runner pushes at the
@@ -176,10 +204,41 @@ export interface ProxyVerdict {
 
 export const PROXY_STATUS_LABELS: Record<ProxyStatus, string> = {
   ok: "Ready",
+  parked: "Parked",
   "client-down": "Client down",
   "short-of-exits": "Short of exits",
   "out-of-quota": "Out of quota",
 };
+
+/**
+ * The one sentence a parked pool carries.
+ *
+ * A park is not thin supply: the pool will not refill until it is restarted, so
+ * the sentence says what stopped it rather than leaving "0 ready" to look idle.
+ * `hard` names the failure that caused the park; without one recorded it still
+ * refuses to say nothing.
+ */
+export function parkedPoolSentence(
+  parked: ProxyParkedFor,
+  lastError: ProxyFailureView | null,
+): string | null {
+  if (parked === null) return null;
+  if (parked === "quota") return "Parked: the change budget is spent.";
+  if (lastError === null) return "Parked: every change was refused.";
+  return `Parked: ${failureWords(lastError.reason)}.`;
+}
+
+/**
+ * The row identity of one exit: the relay port, not the address.
+ *
+ * The probe recorded two exits at one address *and city*, so `${ip}:${city}` is
+ * not an identity — it collapses a real five-exit pool into colliding keys and
+ * duplicate-looking rows. A report written before the port existed falls back
+ * to the row's position so those rows are still distinct.
+ */
+export function exitKey(exit: ProxyExitView, index = 0): string {
+  return `${exit.ip}:${exit.port ?? `unknown-${index}`}`;
+}
 
 /**
  * The country a submitted form names, or `null` when it is not US.
@@ -229,6 +288,30 @@ export function parseProxyPoolTarget(value: unknown): number | null {
 /** The target the client should fill to, defaulting only when nothing valid was stored. */
 export function resolveProxyPoolTarget(value: unknown): number {
   return parseProxyPoolTarget(value) ?? PROXY_POOL_TARGET_DEFAULT;
+}
+
+/**
+ * How long a Start may hold the pool, in whole minutes from 5 to 120.
+ *
+ * The bounds are the workflow's own, so a value the card offers and a value the
+ * action accepts cannot drift. An out-of-range submission is refused rather than
+ * clamped: a silent clamp holds the exits for a duration nobody chose.
+ */
+export function parseProxyHoldMinutes(value: unknown): number | null {
+  const parsed =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < PROXY_HOLD_MIN_MINUTES ||
+    parsed > PROXY_HOLD_MAX_MINUTES
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 /**
@@ -382,6 +465,19 @@ export function describeProxyHealth(
       detail: `The relay session is ${
         health.session.state === "starting" ? "still starting" : "not running"
       }.${why}`,
+    };
+  }
+
+  // A park outranks a short pool: no amount of waiting refills it, and the
+  // count alone would read as idle supply rather than a stopped pool.
+  if (health.parked === true) {
+    const parkedFor = health.parkedFor ?? "hard";
+    return {
+      status: "parked",
+      headline: PROXY_STATUS_LABELS.parked,
+      detail:
+        parkedPoolSentence(parkedFor, health.lastError) ??
+        "Parked: every change was refused.",
     };
   }
 

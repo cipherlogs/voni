@@ -107,6 +107,28 @@ test("the console has exactly one clicks-per-day sum, in the derivation", () => 
   );
 });
 
+test("one 24-hour total per scope: no live-panel figure, one per source", () => {
+  // US 26/28. The live panel's "Last 24 hours" figure was GitHub-only while the
+  // activity table's total followed `?source=`, so a Grafana scope left an
+  // unlabelled GitHub number on screen. The panel now states only live windows;
+  // each source's 24-hour total is the derived `sources.*.clicksLast24h`.
+  const read = (name: string): string =>
+    readFileSync(new URL(`../../components/${name}`, import.meta.url), "utf8");
+  const live = read("live-panel.tsx");
+
+  assert.doesNotMatch(live, /Last 24 hours/);
+  assert.doesNotMatch(live, /minutes: 1440/);
+  assert.doesNotMatch(live, /1440/, "the panel renders no 24-hour window");
+
+  assert.match(controlData, /clicksLast24h=\{state\.sources\.grafana\.clicksLast24h\}/);
+  assert.match(controlData, /clicksLast24h=\{state\.sources\.github\.clicksLast24h\}/);
+  assert.equal(
+    controlData.match(/clicksLast24h=/g)?.length,
+    2,
+    "one derived 24-hour total per source scope",
+  );
+});
+
 test("the imported functions still produce the spec's numbers", () => {
   // GitHub: a 60 s segment plus a 60 s restart gap over 12 h, four targets,
   // three OSes: 360 cycles x 3 x 4 clicks.

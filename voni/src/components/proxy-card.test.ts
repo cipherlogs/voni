@@ -151,6 +151,50 @@ test("a report with no bucket snapshot reads as unknown, never as 0 of 0 changes
   assert.doesNotMatch(card, /0 of 0 changes/);
 });
 
+test("the Start area lets the operator choose how long the pool is held", () => {
+  // US 3. The hold used to be a constant, so every start held for the same
+  // thirty minutes. The choice is a select inside the Start form and travels to
+  // the action as `holdMinutes`.
+  assert.match(card, /name="holdMinutes"/, "the chosen hold is submitted with Start");
+  assert.match(
+    card,
+    /PROXY_HOLD_CHOICES\.map/,
+    "the options come from the one list the server validates against",
+  );
+  assert.match(card, /PROXY_HOLD_DEFAULT_MINUTES/, "the select opens on thirty minutes");
+  assert.match(card, /Hold for/, "the control is labelled");
+  assert.doesNotMatch(
+    card,
+    /for 30 minutes/,
+    "the copy no longer promises a fixed thirty-minute hold",
+  );
+});
+
+test("a parked pool says so once, instead of looking idle", () => {
+  // US 24. The park is a field of the derived pool, and the sentence is the
+  // proxy policy's own, so the card adds no second wording.
+  assert.match(card, /pool\.parked/, "the park arrives with the derived pool");
+  assert.match(card, /parkedPoolSentence\(pool\.parked, failure\)/);
+  assert.match(
+    card,
+    /parkedSentence !== null\s*\?/,
+    "the park is a condition branch, not a silent badge",
+  );
+});
+
+test("each exit row is keyed and labelled by its own port", () => {
+  // US 13. Two exits at one address and city are two exits; a key built from
+  // `${ip}:${city}` renders one colliding row.
+  assert.match(card, /exits\.map\(\(exit, index\)/, "the row has its own position");
+  assert.match(card, /key=\{exitKey\(exit, index\)\}/);
+  assert.match(card, /exit\.port/, "the relay port is visible");
+  assert.doesNotMatch(
+    card,
+    /key=\{`\$\{exit\.ip\}:\$\{exit\.city/,
+    "the address and city cannot be the row's identity",
+  );
+});
+
 test("the page reads the report-aware health and passes the derived pool", () => {
   assert.match(page, /readProxyHealthOrReport\(\)/);
   assert.match(page, /pool=\{state\.pool\}/, "pool facts arrive as the derived state");

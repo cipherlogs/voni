@@ -1723,7 +1723,16 @@ test("Stop and Start delegate to the tested sequence, with the real dependencies
     /recordDispatch: \(at\) => recordSourceDispatch\(GITHUB_SOURCE_PRODUCER, at\)/,
   );
   assert.doesNotMatch(stop, /formData\.get/, "Stop reads no field: it acts on all three systems");
-  assert.doesNotMatch(start, /formData\.get/, "Start reads no field: it acts on all three systems");
+  assert.match(
+    start,
+    /_formData\.get\("holdMinutes"\)/,
+    "Start reads the one field the operator chooses: the hold",
+  );
+  assert.doesNotMatch(
+    start,
+    /formData\.get\("(?:os|target)"\)/,
+    "the systems and the saved target are not form fields",
+  );
 });
 
 test("the hold is written through the one source-config boundary", () => {

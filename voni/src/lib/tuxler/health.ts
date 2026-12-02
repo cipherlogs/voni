@@ -35,6 +35,11 @@ export interface HealthBucket {
 export interface HealthExit {
   exitId: string;
   ip: string;
+  /**
+   * The relay port, from the change reply. Two exits can share an address and a
+   * city, so the port is what lets a console count five rows as five exits.
+   */
+  port?: number | null;
   /** ISO-3166 alpha-2, from the change reply. Always `US` for a pooled exit. */
   country: string;
   asn: string | null;

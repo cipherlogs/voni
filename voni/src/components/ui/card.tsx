@@ -45,13 +45,19 @@ function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
 
 function CardTitle({
   className,
-  // A card sits under a page section heading, so its own title is one level
-  // down. The default was `h2`, which let every card read as a section and made
-  // the page's outline (h1 → h2 card → h2 card) say the whole console was a
-  // list of sections with no structure inside them.
-  as: Tag = "h3",
+  // A card is its own section unless the page says otherwise: h2 stays the
+  // default, so another route's cards keep their outline. `/email` has page
+  // sections above its cards and passes `level={3}` at each call site.
+  level = 2,
+  as,
   ...props
-}: React.ComponentProps<"div"> & { as?: "div" | "h2" | "h3" | "h4" }) {
+}: React.ComponentProps<"div"> & {
+  /** Heading level; the default matches a card that is its own section. */
+  level?: 2 | 3 | 4;
+  /** Render a non-heading element when the title is not part of the outline. */
+  as?: "div" | "h2" | "h3" | "h4";
+}) {
+  const Tag = as ?? (`h${level}` as "h2" | "h3" | "h4");
   return (
     <Tag
       data-slot="card-title"

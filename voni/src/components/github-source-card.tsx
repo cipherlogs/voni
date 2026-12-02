@@ -93,6 +93,11 @@ export type GithubSourceCardProps = {
    * click", which is not a fact the derived state holds.
    */
   clicksPerDay: number | null;
+  /**
+   * This source's own 24-hour total, from `ConsoleState.sources.github`. The
+   * header states it once; no card sums the click rows to re-derive it.
+   */
+  clicksLast24h: number;
   /** Newest click per OS, the heartbeat the ticker also reads. */
   newestByOs: Partial<Record<RunnerOs, Date>>;
   /** This source's clicks for the basis window, already folded. */
@@ -464,6 +469,7 @@ export function GithubSourceCard({
   config,
   targetCount,
   clicksPerDay: sourceClicksPerDay,
+  clicksLast24h,
   newestByOs,
   summary,
   basis,
@@ -575,6 +581,10 @@ export function GithubSourceCard({
               ? "—"
               : formatCount(sourceClicksPerDay),
           label: "clicks/day",
+        },
+        recent: {
+          value: formatCount(clicksLast24h),
+          label: "clicks · last 24 h",
         },
         health: !configured
           ? { label: "Not configured", variant: "destructive" }

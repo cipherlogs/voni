@@ -21,7 +21,7 @@ import {
   readProxyHealth,
   readProxyHealthOrReport,
 } from "./proxy-health";
-import { isProxyReportStale, proxyReportAge } from "./proxy-policy";
+import { isProxyReportStale, proxyReportAge, exitKey } from "./proxy-policy";
 import { reportedPoolLimit } from "./pool-limit";
 import type {
   LatestPoolReport,
@@ -156,6 +156,51 @@ test("a health report is parsed into what the card renders", async () => {
   assert.equal(read.health.account?.tier, "free");
 });
 
+test("a parked pool's state and cause survive the read", () => {
+  const parked = parseHealthReport({ ...VALID, parked: true, parkedFor: "quota" });
+  assert.ok(parked);
+  assert.equal(parked.parked, true, "a park is carried, not dropped");
+  assert.equal(parked.parkedFor, "quota");
+
+  const hard = parseHealthReport({ ...VALID, parked: true, parkedFor: "hard" });
+  assert.equal(hard?.parkedFor, "hard");
+
+  // A body that says parked but names no known cause still explains the stall.
+  const unnamed = parseHealthReport({ ...VALID, parked: true, parkedFor: "weird" });
+  assert.equal(unnamed?.parked, true);
+  assert.equal(unnamed?.parkedFor, "hard", "an unknown cause is not printed as one");
+
+  const cleared = parseHealthReport(VALID);
+  assert.equal(cleared?.parked, false, "an unparked body is not read as parked");
+  assert.equal(cleared?.parkedFor, null);
+});
+
+test("an exit's relay port survives the read, so five exits stay five rows", () => {
+  // The measured pool: 172.56.16.27 Chicago twice and 99.48.1.58 Richardson
+  // twice. Keyed by address and city these are three rows for five exits.
+  const parsed = parseHealthReport({
+    ...VALID,
+    pool: [
+      { exitId: "a", ip: "172.56.16.27", port: 32404, country: "US", asn: "21928", city: "Chicago", state: "IL" },
+      { exitId: "b", ip: "172.56.16.27", port: 32436, country: "US", asn: "21928", city: "Chicago", state: "IL" },
+      { exitId: "c", ip: "99.48.1.58", port: 41001, country: "US", asn: "7018", city: "Richardson", state: "TX" },
+      { exitId: "d", ip: "99.48.1.58", port: 41002, country: "US", asn: "7018", city: "Richardson", state: "TX" },
+      { exitId: "e", ip: "198.51.100.20", port: 42000, country: "US", asn: "7922", city: "Austin", state: "TX" },
+    ],
+  });
+  assert.ok(parsed);
+  assert.deepEqual(
+    parsed.pool.map((exit) => exit.port),
+    [32404, 32436, 41001, 41002, 42000],
+    "the relay port is what tells two exits at one address apart",
+  );
+  assert.equal(
+    new Set(parsed.pool.map((exit, index) => exitKey(exit, index))).size,
+    5,
+    "five exits render five distinct rows",
+  );
+});
+
 test("a malformed exit is dropped rather than taking the report down", () => {
   const parsed = parseHealthReport({
     ...VALID,
@@ -225,9 +270,9 @@ test("the real client's health JSON is what the console reads", async () => {
 });
 
 const REPORT_EXITS = [
-  { exitId: "e1", ip: "198.51.100.24", country: "US", asn: "7018", city: "Ashburn", state: "VA" },
-  { exitId: "e2", ip: "198.51.100.25", country: "US", asn: "7922", city: "Austin", state: "TX" },
-  { exitId: "e3", ip: "198.51.100.26", country: "US", asn: "22773", city: "Phoenix", state: "AZ" },
+  { exitId: "e1", ip: "198.51.100.24", port: 40024, country: "US", asn: "7018", city: "Ashburn", state: "VA" },
+  { exitId: "e2", ip: "198.51.100.25", port: 40025, country: "US", asn: "7922", city: "Austin", state: "TX" },
+  { exitId: "e3", ip: "198.51.100.26", port: 40026, country: "US", asn: "22773", city: "Phoenix", state: "AZ" },
 ];
 
 /** `buildPoolReport` followed by `mergeFinalReport`, as the runner writes it. */
@@ -306,6 +351,7 @@ test("a stored report renders the pool and names its age", async () => {
   assert.equal(read.health.pool.length, 3);
   assert.equal(read.health.pool[0]!.ip, "198.51.100.24");
   assert.equal(read.health.pool[0]!.asn, "7018");
+  assert.equal(read.health.pool[0]!.port, 40024, "the relay port travels with the exit");
   assert.deepEqual(read.health.buckets, [], "the artifact has no bucket snapshot");
   assert.equal(read.health.refills, 2);
   assert.equal(read.health.reconnects, 1);

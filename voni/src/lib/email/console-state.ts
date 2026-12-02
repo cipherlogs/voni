@@ -52,6 +52,7 @@ import {
   proxyReportAge,
   type ProxyExitView,
   type ProxyHealthRead,
+  type ProxyParkedFor,
   type ProxySettings,
 } from "./proxy-policy";
 import type { SourceConfig } from "./source-config";
@@ -174,6 +175,11 @@ export interface ConsoleState {
   pool: {
     hold: PoolHold;
     live: PoolLive;
+    /**
+     * Why the pool stopped refilling, or null when it is still trying. A parked
+     * pool is stated once by the pool card; it must never look merely idle.
+     */
+    parked: ProxyParkedFor;
     effectiveLimit: number;
     ready: number;
     exits: PoolExitView[];
@@ -439,6 +445,13 @@ export function deriveConsoleState(input: ConsoleRows): ConsoleState {
     os: exitsReportedBy,
   }));
 
+  // The park is a fact the card states, not something it infers from an empty
+  // pool: a relay that refuses every change carries the cause here.
+  const parked: ProxyParkedFor =
+    reported?.health.parked === true
+      ? (reported.health.parkedFor ?? "hard")
+      : null;
+
   // A stopped or disabled pool has no live reading — even while a cancel is
   // still winding down, and even though the last report is still on the row.
   // That is the rule that stops a Stop rendering as Live-then-Stale.
@@ -489,6 +502,7 @@ export function deriveConsoleState(input: ConsoleRows): ConsoleState {
     pool: {
       hold,
       live,
+      parked,
       // The helper picks the limit, so the console cannot promise a number the
       // pool does not report. `reported` is `null` when the pool said nothing.
       effectiveLimit: effectivePoolLimit(

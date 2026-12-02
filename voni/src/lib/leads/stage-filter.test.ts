@@ -127,10 +127,13 @@ test("card titles enter heading navigation", () => {
     "utf8",
   );
   assert.ok(
-    card.includes('as: Tag = "h3"'),
-    "CardTitle renders as h3 by default, one level under the page section",
+    card.includes('level = 2'),
+    "CardTitle renders as h2 by default",
   );
-  assert.ok(card.includes("as?:"), "call sites can still opt out to div");
+  assert.ok(
+    card.includes("as?:") || card.includes("level?:"),
+    "call sites can still choose the level or opt out to div",
+  );
 });
 
 // Calls ?outcome= units: whitelist, not passthrough.

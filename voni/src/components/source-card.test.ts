@@ -38,6 +38,8 @@ test("a source card keeps its header facts outside the collapsible body", () => 
     "summary.volume.value",
     "summary.volume.label",
     "summary.health.label",
+    "summary.recent.value",
+    "summary.recent.label",
   ]) {
     const at = shell.indexOf(fact);
     assert.ok(at > 0, `${fact} is rendered in the header`);
