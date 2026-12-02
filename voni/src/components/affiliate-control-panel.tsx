@@ -166,6 +166,12 @@ export type AffiliateControlPanelProps = {
    */
   clicksPerDay: number | null;
   /**
+   * This source's own 24-hour total, from `ConsoleState.sources.grafana`. The
+   * header states it once, in Grafana's scope; the activity surface owns the
+   * selected scope's total.
+   */
+  clicksLast24h: number;
+  /**
    * Why `check` is null. The spec's prop list stopped at `check`, but a
    * destructive Alert that cannot name the reason is the silent failure the
    * repo's feedback protocol forbids, so the page passes the sanitized message.
@@ -881,6 +887,7 @@ export function ClickSurface({
           <CollapsibleCardTitle
             icon={<Globe className="size-4" />}
             testId="email-clicks-trigger"
+            level={3}
           >
             Clicks
           </CollapsibleCardTitle>
@@ -1130,6 +1137,7 @@ export function AffiliateControlPanel({
   probes,
   stats,
   clicksPerDay: perDay,
+  clicksLast24h,
   checkError = null,
 }: AffiliateControlPanelProps) {
   return (
@@ -1149,6 +1157,10 @@ export function AffiliateControlPanel({
           volume: {
             value: perDay === null ? "—" : formatCount(perDay),
             label: "clicks/day",
+          },
+          recent: {
+            value: formatCount(clicksLast24h),
+            label: "clicks · last 24 h",
           },
           health: worstHealth(stats.byStatus),
         }}

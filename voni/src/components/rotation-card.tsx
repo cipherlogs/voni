@@ -90,6 +90,7 @@ export function RotationCard({ mode, chosen, action }: RotationCardProps) {
           <CollapsibleCardTitle
             icon={<Repeat className="size-4" />}
             testId="email-rotation-trigger"
+            level={3}
           >
             Target rotation
           </CollapsibleCardTitle>

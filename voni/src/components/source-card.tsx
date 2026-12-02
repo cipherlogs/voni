@@ -42,6 +42,12 @@ export type SourceCardSummary = {
   status: { label: string; variant: BadgeVariant };
   /** The number and its unit, e.g. `{ value: "1,730", label: "clicks/day" }`. */
   volume: { value: string; label: string };
+  /**
+   * This source's own 24-hour click total, in its own scope. Optional because a
+   * producer with no intake (Burst) has none; rendered in the header beside the
+   * rate, so it is one figure per source rather than a second unlabelled total.
+   */
+  recent?: { value: string; label: string };
   /** Worst known health for this source. */
   health: { label: string; variant: BadgeVariant };
 };
@@ -78,6 +84,7 @@ export function SourceCard({
             <CollapsibleCardTitle
               icon={icon}
               testId={`${testId}-trigger`}
+              level={3}
             >
               {name}
             </CollapsibleCardTitle>
@@ -98,6 +105,17 @@ export function SourceCard({
                 </span>{" "}
                 {summary.volume.label}
               </span>
+              {summary.recent === undefined ? null : (
+                <span
+                  className="text-muted-foreground font-mono text-xs whitespace-nowrap"
+                  data-testid={`${testId}-recent`}
+                >
+                  <span className="text-foreground font-medium">
+                    {summary.recent.value}
+                  </span>{" "}
+                  {summary.recent.label}
+                </span>
+              )}
               <Badge
                 variant={summary.health.variant}
                 data-testid={`${testId}-health`}

@@ -1493,7 +1493,6 @@ export async function startPool(
   _formData: FormData,
 ): Promise<PoolControlState> {
   void _previous;
-  void _formData;
   if (!(await requirePageUnlock())) {
     return { ok: false, refused: true, error: LOCKED.error };
   }
@@ -1502,6 +1501,9 @@ export async function startPool(
     readSwitch: () => secret(POOL_SWITCH_ENV),
     readSecret: (name) => secret(name),
     readPoolTarget: async () => (await readProxySettings()).poolTarget,
+    // The form's hold is passed verbatim; the module refuses a value outside
+    // the workflow's range instead of clamping it.
+    holdMinutes: _formData.get("holdMinutes") ?? undefined,
     dispatchHold: (input) => dispatchPoolHold(input),
     store: poolHoldStore,
     recordDispatch: (at) => recordSourceDispatch(GITHUB_SOURCE_PRODUCER, at),

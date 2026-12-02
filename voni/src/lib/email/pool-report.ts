@@ -27,6 +27,11 @@ export type PoolReportProducer = typeof POOL_REPORT_PRODUCER;
 export type TuxlerPoolExit = {
   exitId: string | null;
   ip: string | null;
+  /**
+   * The relay port the exit answered through. Reports written before the field
+   * existed omit it; the console then keys the row by its position instead.
+   */
+  port?: number | null;
   country: string | null;
   asn: string | null;
   city: string | null;
@@ -184,17 +189,31 @@ function parseExit(raw: unknown): TuxlerPoolExit | undefined {
   const asn = observedText(exit["asn"]);
   const city = observedText(exit["city"]);
   const state = observedText(exit["state"]);
+  // An older report has no port. A port that is present but not a whole number
+  // is a malformed exit, not an exit at port zero.
+  const rawPort = exit["port"];
+  const port =
+    rawPort === undefined || rawPort === null
+      ? null
+      : typeof rawPort === "number" && Number.isInteger(rawPort) && rawPort > 0
+        ? rawPort
+        : undefined;
   if (
     exitId === undefined ||
     ip === undefined ||
     country === undefined ||
     asn === undefined ||
     city === undefined ||
-    state === undefined
+    state === undefined ||
+    port === undefined
   ) {
     return undefined;
   }
-  return { exitId, ip, country, asn, city, state };
+  const parsed: TuxlerPoolExit = { exitId, ip, country, asn, city, state };
+  // A report written before the port existed parses to itself, key for key: the
+  // field is absent, not null, so an old artifact is not rewritten on read.
+  if (port !== null) parsed.port = port;
+  return parsed;
 }
 
 function parseExits(raw: unknown): TuxlerPoolExit[] | undefined {

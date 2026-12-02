@@ -37,7 +37,6 @@ const LIVE_WINDOW_MS = 5 * 60_000;
 const WINDOW_ROWS = [
   { minutes: 5 as const, label: "Last 5 min" },
   { minutes: 60 as const, label: "Last hour" },
-  { minutes: 1440 as const, label: "Last 24 hours" },
 ];
 
 type Os = LiveSnapshot["byOs"][number]["os"];
@@ -208,7 +207,7 @@ export function LivePanel({ initial }: LivePanelProps) {
     <Card data-testid="email-live-panel">
       <CardHeader className="gap-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <CardTitle className="flex items-center gap-2">
+          <CardTitle level={3} className="flex items-center gap-2">
             <Activity className="size-4" aria-hidden />
             Clicking now
           </CardTitle>
@@ -246,7 +245,7 @@ export function LivePanel({ initial }: LivePanelProps) {
 
         <section aria-label="Clicks by window" className="grid gap-2">
           <h4 className="text-sm font-medium">Clicks</h4>
-          <dl className="grid gap-2 sm:grid-cols-3">
+          <dl className="grid gap-2 sm:grid-cols-2">
             {WINDOW_ROWS.map(({ minutes, label }) => {
               const window = snapshot.windows.find(
                 (row) => row.minutes === minutes,

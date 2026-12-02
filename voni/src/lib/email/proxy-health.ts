@@ -26,6 +26,7 @@ import {
   type ProxyFailureView,
   type ProxyHealthData,
   type ProxyHealthRead,
+  type ProxyParkedFor,
 } from "./proxy-policy";
 
 export { PROXY_HEALTH_URL_ENV } from "./proxy-policy";
@@ -77,6 +78,9 @@ function parseExit(value: unknown): ProxyExitView | null {
     asn,
     city: asString(value.city),
     state: asString(value.state),
+    // The port is what separates two exits at one address. An older report
+    // carried none; null is "not reported", not port zero.
+    port: asNumber(value.port),
   };
 }
 
@@ -98,6 +102,12 @@ function parseFailure(value: unknown): ProxyFailureView | null {
   const reason = asString(value.reason);
   if (reason === null) return null;
   return { reason, message: asString(value.message) ?? "" };
+}
+
+/** The park causes the client names; anything else still means "parked". */
+function parseParkedFor(value: unknown, parked: boolean): ProxyParkedFor {
+  if (!parked) return null;
+  return value === "quota" || value === "hard" ? value : "hard";
 }
 
 /**
@@ -140,6 +150,10 @@ export function parseHealthReport(value: unknown): ProxyHealthData | null {
     refills: asNumber(value.refills),
     reconnects: asNumber(value.reconnects) ?? 0,
     lastError: parseFailure(value.lastError),
+    // A park is carried rather than dropped: a relay that refuses every change
+    // must not read as thin supply. The cause is one of the two the client names.
+    parked: value.parked === true,
+    parkedFor: parseParkedFor(value.parkedFor, value.parked === true),
     // The pool's own ceiling. Absent means the client did not state one, which
     // the effective-limit helper treats as unknown rather than as one exit.
     liveExitLimit: asNumber(value.liveExitLimit),
@@ -186,6 +200,8 @@ function reportExit(exit: TuxlerPoolExit): ProxyExitView | null {
     asn: exit.asn,
     city: exit.city,
     state: exit.state,
+    // The port is the row's identity; an older artifact carried none.
+    port: exit.port ?? null,
   };
 }
 
@@ -235,6 +251,10 @@ export function healthFromPoolReport(report: TuxlerPoolReport): ProxyHealthData 
     refills,
     reconnects,
     lastError: parseFailure(failure),
+    // The artifact carries no park flag: a stored report is a snapshot of what
+    // the pool held, not a claim that it is still refusing changes.
+    parked: false,
+    parkedFor: null,
     // The artifact carries the pool's own ceiling beside the gate's required
     // count; the ceiling is what the card promises. A report written before the
     // field existed states none, and null is the helper's "unknown" — never

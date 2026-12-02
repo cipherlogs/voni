@@ -196,6 +196,19 @@ test("volume is the one derived figure, not a local sum", () => {
   );
 });
 
+test("the card states its own 24-hour total, from the derived field", () => {
+  // US 26/28. GitHub's 24-hour total is the console derivation's
+  // `sources.github.clicksLast24h`; the card neither sums its rows nor reuses
+  // the selected scope's total.
+  assert.match(card, /clicksLast24h: number/, "the total arrives as a prop");
+  assert.match(card, /formatCount\(clicksLast24h\)/, "the header renders the prop");
+  assert.doesNotMatch(
+    card,
+    /windows\.find\([^)]*1440/,
+    "the card does not read a window of its own",
+  );
+});
+
 test("worst-OS status follows outside, never, stale, live", () => {
   const worst = functionBody(card, "worstHealth");
 

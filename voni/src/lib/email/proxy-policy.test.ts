@@ -25,10 +25,17 @@ import {
   PROXY_POOL_MIN,
   PROXY_POOL_TARGET_DEFAULT,
   PROXY_PROVIDER,
+  PROXY_HOLD_CHOICES,
+  PROXY_HOLD_DEFAULT_MINUTES,
+  PROXY_HOLD_MAX_MINUTES,
+  PROXY_HOLD_MIN_MINUTES,
   describeProxyHealth,
+  exitKey,
   failureWords,
   isProxyReportStale,
+  parkedPoolSentence,
   parseProxyCountry,
+  parseProxyHoldMinutes,
   parseProxyPoolTarget,
   proxyReportAge,
   resolveProxySettings,
@@ -109,6 +116,33 @@ test("a stored row can never pass a non-US country down, and a bad target reads 
 test("the card's bounds are the client's own, not a second copy that can drift", () => {
   assert.equal(PROXY_POOL_TARGET_DEFAULT, POOL_TARGET);
   assert.equal(PROXY_POOL_MAX, POOL_MAX);
+});
+
+test("a hold is a whole number of minutes from 5 to 120, defaulting to 30", () => {
+  // US 3: the operator chooses how long the pool is held. The card offers four
+  // choices inside the workflow's own 5–120 bound; anything outside it is
+  // refused rather than clamped, because a silent clamp holds a pool for a time
+  // nobody asked for.
+  assert.equal(PROXY_HOLD_DEFAULT_MINUTES, 30);
+  assert.equal(PROXY_HOLD_MIN_MINUTES, 5);
+  assert.equal(PROXY_HOLD_MAX_MINUTES, 120);
+  assert.deepEqual([...PROXY_HOLD_CHOICES], [15, 30, 60, 120]);
+  for (const choice of PROXY_HOLD_CHOICES) {
+    assert.ok(
+      choice >= PROXY_HOLD_MIN_MINUTES && choice <= PROXY_HOLD_MAX_MINUTES,
+      `${choice} is a hold the workflow accepts`,
+    );
+    assert.equal(parseProxyHoldMinutes(choice), choice);
+    assert.equal(parseProxyHoldMinutes(String(choice)), choice, "a form value is a string");
+  }
+
+  for (const refused of [0, 4, 121, 2.5, -30, "", "soon", null, undefined, NaN, Infinity, [30]]) {
+    assert.equal(
+      parseProxyHoldMinutes(refused),
+      null,
+      `${JSON.stringify(refused)} is not a hold the workflow accepts`,
+    );
+  }
 });
 
 test("one ASN spelling, shared by the proxy card and the click table", () => {
@@ -254,7 +288,14 @@ test("the settings live on the one console row, and the write never trusts a sub
 });
 
 function exit(ip: string, city: string): ProxyExitView {
-  return { ip, country: "US", asn: "7018", city, state: null };
+  return {
+    ip,
+    port: 40_000 + Number(ip.split(".").at(-1)),
+    country: "US",
+    asn: "7018",
+    city,
+    state: null,
+  };
 }
 
 function report(
@@ -358,6 +399,99 @@ test("a live pool at its target is ok; a pool below it is short, not down", () =
   );
   assert.equal(two.status, "short-of-exits");
   assert.match(two.headline, /2 of 4/);
+});
+
+test("a parked pool says why it is parked instead of looking idle", () => {
+  // US 24. A relay that refuses every change is not "short of exits": it will
+  // not refill on its own. The park state is a status and a sentence, so the
+  // operator can tell it from thin supply.
+  const quota = describeProxyHealth(
+    report({ parked: true, parkedFor: "quota", pool: [] }),
+    5,
+  );
+  assert.equal(quota.status, "parked");
+  assert.match(quota.detail, /the change budget is spent/i);
+
+  const hard = describeProxyHealth(
+    report({
+      parked: true,
+      parkedFor: "hard",
+      pool: [],
+      lastError: { reason: "not-available", message: "no exit was accepted" },
+    }),
+    5,
+  );
+  assert.equal(hard.status, "parked");
+  assert.match(hard.detail, /no exit was available/i, "the park names the last cause");
+
+  // Clearing the park returns the normal verdict, so the sentence is the park's
+  // and not a permanent label.
+  const cleared = describeProxyHealth(report(), 5);
+  assert.equal(cleared.status, "ok");
+
+  // A dead client still outranks a park: no supply is the more actionable fact.
+  const down = describeProxyHealth(
+    report({
+      parked: true,
+      parkedFor: "quota",
+      session: { state: "failed" as const },
+    }),
+    5,
+  );
+  assert.equal(down.status, "client-down");
+});
+
+test("the parked sentence is stated once, in operator words", () => {
+  assert.equal(parkedPoolSentence(null, null), null, "an unparked pool adds no sentence");
+  assert.equal(
+    parkedPoolSentence("quota", null),
+    "Parked: the change budget is spent.",
+  );
+  assert.equal(
+    parkedPoolSentence("hard", { reason: "not-available", message: "" }),
+    "Parked: no exit was available.",
+  );
+  assert.equal(
+    parkedPoolSentence("hard", null),
+    "Parked: every change was refused.",
+    "a park without a recorded failure still says it cannot refill",
+  );
+});
+
+test("five exits are countable and distinct even when two share an address and a city", () => {
+  // US 13. The measurement recorded 172.56.16.27 (Chicago) twice and
+  // 99.48.1.58 (Richardson) twice. Keying a row by address and city collapses
+  // those into one React key and makes two exits look like one.
+  const pool: ProxyExitView[] = [
+    { ip: "172.56.16.27", port: 32404, country: "US", asn: "21928", city: "Chicago", state: "IL" },
+    { ip: "172.56.16.27", port: 32436, country: "US", asn: "21928", city: "Chicago", state: "IL" },
+    { ip: "99.48.1.58", port: 41001, country: "US", asn: "7018", city: "Richardson", state: "TX" },
+    { ip: "99.48.1.58", port: 41002, country: "US", asn: "7018", city: "Richardson", state: "TX" },
+    { ip: "198.51.100.20", port: 42000, country: "US", asn: "7922", city: "Austin", state: "TX" },
+  ];
+  const keys = pool.map((entry, index) => exitKey(entry, index));
+
+  assert.equal(new Set(keys).size, 5, "five exits render five distinct rows");
+  assert.equal(keys[0], "172.56.16.27:32404", "the key is address plus relay port");
+  assert.notEqual(keys[0], keys[1], "two exits at one address are still two exits");
+  assert.notEqual(keys[2], keys[3], "and so are two at one address and city");
+});
+
+test("an exit with no reported port is still kept distinct by its position", () => {
+  // A report written before the port existed must not collide with itself: the
+  // fallback is the row's own position, not the address alone.
+  const legacy = { ...exit("198.51.100.10", "Austin"), port: null };
+  assert.equal(exitKey(legacy, 0), exitKey(legacy, 0), "the same row maps to the same key");
+  assert.notEqual(
+    exitKey(legacy, 0),
+    exitKey(legacy, 1),
+    "two unported exits at one address are still two rows",
+  );
+  assert.notEqual(
+    exitKey(legacy, 0),
+    exitKey({ ...legacy, ip: "198.51.100.11" }, 0),
+    "a different address is a different row",
+  );
 });
 
 test("failures are named in operator words, never as a reason code", () => {

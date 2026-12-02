@@ -507,11 +507,13 @@ async function EmailControlData({
             byDevice: stats.byDevice,
           }}
           clicksPerDay={state.sources.grafana.clicksPerDay}
+          clicksLast24h={state.sources.grafana.clicksLast24h}
         />
         <GithubSourceCard
           config={githubConfig}
           targetCount={state.targets.activeCount}
           clicksPerDay={state.sources.github.clicksPerDay}
+          clicksLast24h={state.sources.github.clicksLast24h}
           newestByOs={githubNewest}
           summary={githubSummary}
           basis={

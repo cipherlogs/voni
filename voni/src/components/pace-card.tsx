@@ -101,7 +101,7 @@ export function PaceCard({
     <Card data-testid="email-pace-card">
       <CardHeader className="gap-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <CardTitle className="flex items-center gap-2">
+          <CardTitle level={3} className="flex items-center gap-2">
             <span className="text-muted-foreground" aria-hidden>
               <Gauge className="size-4" />
             </span>

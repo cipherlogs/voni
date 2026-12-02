@@ -29,6 +29,12 @@ import type {
   PoolRunStop,
   PoolStopOutcome,
 } from "@/lib/github/dispatch";
+import {
+  PROXY_HOLD_DEFAULT_MINUTES,
+  PROXY_HOLD_MAX_MINUTES,
+  PROXY_HOLD_MIN_MINUTES,
+  parseProxyHoldMinutes,
+} from "./proxy-policy";
 import { RUNNER_OSES, type RunnerOs } from "./runner-os";
 
 /**
@@ -40,9 +46,6 @@ import { RUNNER_OSES, type RunnerOs } from "./runner-os";
  * is a configuration error rather than a guess about what was intended.
  */
 export const POOL_SWITCH_ENV = "TUXLER_ENABLED";
-
-/** How long one Start holds the exits: long enough to watch a click cycle. */
-export const POOL_START_HOLD_MINUTES = 30;
 
 /**
  * What a run needs before Start may dispatch it.
@@ -223,6 +226,11 @@ export type PoolStartDeps = {
   readSecret: (name: PoolStartCredential) => Promise<string | undefined>;
   /** The console's saved `proxy_pool_target`. */
   readPoolTarget: () => Promise<number>;
+  /**
+   * The hold the operator submitted, verbatim. Absent takes the default; a
+   * value outside the workflow's 5–120 is refused before anything is changed.
+   */
+  holdMinutes?: unknown;
   /** One pool-only run for one system. */
   dispatchHold: (input: PoolHoldInput) => Promise<DispatchOutcome>;
   store: PoolControlStore;
@@ -313,6 +321,21 @@ export async function startPool(deps: PoolStartDeps): Promise<PoolStartResult> {
     );
   }
 
+  // The hold is the operator's choice, not a constant. A value outside the
+  // workflow's range is refused rather than clamped: a clamp holds the exits
+  // for a duration nobody asked for.
+  const hold =
+    deps.holdMinutes === undefined
+      ? PROXY_HOLD_DEFAULT_MINUTES
+      : parseProxyHoldMinutes(deps.holdMinutes);
+  if (hold === null) {
+    return refusal(
+      `Start exits was refused: the hold must be a whole number of minutes from ` +
+        `${PROXY_HOLD_MIN_MINUTES} to ${PROXY_HOLD_MAX_MINUTES}, got ` +
+        `${JSON.stringify(deps.holdMinutes)}. No run was dispatched and no hold was cleared.`,
+    );
+  }
+
   // The hold goes first: a system that is about to be dispatched must not be
   // skipped by the ticker for a stop the operator has just reversed.
   await deps.store.saveHolds([]);
@@ -322,7 +345,7 @@ export async function startPool(deps: PoolStartDeps): Promise<PoolStartResult> {
       deps.dispatchHold({
         os,
         target,
-        holdMinutes: POOL_START_HOLD_MINUTES,
+        holdMinutes: hold,
         enabled: true,
       }),
     ),
@@ -369,12 +392,12 @@ export async function startPool(deps: PoolStartDeps): Promise<PoolStartResult> {
       os,
       state: "started",
       label: SYSTEM_LABEL.started,
-      detail: `A pool-only run is queued for ${POOL_START_HOLD_MINUTES} minutes.`,
+      detail: `A pool-only run is queued for ${hold} minutes.`,
     };
   });
 
   const heldNote = "Every hold is cleared, so the scheduler may dispatch them too.";
-  const minutes = `${POOL_START_HOLD_MINUTES} minutes`;
+  const minutes = `${hold} minutes`;
 
   if (failed.length === 0) {
     return {

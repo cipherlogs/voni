@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo } from "react";
+import { useActionState, useMemo, useState } from "react";
 import { Network, Play, Square } from "lucide-react";
 import { LoadingButton } from "@/components/loading-button";
 import { useActionToast } from "@/components/action-feedback";
@@ -24,19 +24,31 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { ControlState, PoolControlState } from "@/app/email/actions";
 import type { ConsoleState } from "@/lib/email/console-state";
 import type { PoolSystemOutcome } from "@/lib/email/pool-control";
 import { RUNNER_OSES } from "@/lib/email/runner-os";
 import {
   PROXY_COUNTRY,
+  PROXY_HOLD_CHOICES,
+  PROXY_HOLD_DEFAULT_MINUTES,
   PROXY_POOL_MAX,
   PROXY_POOL_MIN,
   PROXY_PROVIDER,
   PROXY_STATUS_LABELS,
   asnLabel,
   describeProxyHealth,
+  exitKey,
   failureWords,
+  parkedPoolSentence,
   type ProxyHealthRead,
   type ProxySettings,
   type ProxyStatus,
@@ -100,10 +112,16 @@ const INITIAL: ControlState = { ok: false };
 
 const STATUS_VARIANT: Record<ProxyStatus, "default" | "secondary" | "destructive"> = {
   ok: "default",
+  parked: "secondary",
   "short-of-exits": "secondary",
   "client-down": "destructive",
   "out-of-quota": "destructive",
 };
+
+/** The hold choices as the select's own label map, built from the one list. */
+const HOLD_ITEMS: Record<string, string> = Object.fromEntries(
+  PROXY_HOLD_CHOICES.map((minutes) => [String(minutes), `${minutes} minutes`]),
+);
 
 function bucketName(depth: number | undefined): string {
   if (depth === undefined || depth === 0) return "Root bucket";
@@ -203,6 +221,9 @@ function PoolSystemRows({
  */
 function StartExitsControl({ startPool }: { startPool: ProxyCardProps["startPool"] }) {
   const [state, formAction, starting] = useActionState(startPool, INITIAL_POOL);
+  // The operator's choice, posted verbatim; the action validates it against the
+  // workflow's 5–120 and refuses rather than clamping.
+  const [holdMinutes, setHoldMinutes] = useState(PROXY_HOLD_DEFAULT_MINUTES);
   const blocking = usePoolToast(state, {
     error: "Could not start the exits",
     success: "Exits started",
@@ -212,7 +233,37 @@ function StartExitsControl({ startPool }: { startPool: ProxyCardProps["startPool
   return (
     <div className="grid gap-2" data-testid="email-proxy-start">
       <form action={formAction}>
-        <div className="flex flex-wrap items-center gap-3">
+        <input type="hidden" name="holdMinutes" value={holdMinutes} />
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="grid gap-1">
+            <FieldLabel htmlFor="email-proxy-hold">Hold for</FieldLabel>
+            <Select
+              items={HOLD_ITEMS}
+              value={String(holdMinutes)}
+              onValueChange={(next) => {
+                if (next) setHoldMinutes(Number(next));
+              }}
+              disabled={starting}
+            >
+              <SelectTrigger
+                id="email-proxy-hold"
+                size="sm"
+                className="w-36"
+                data-testid="email-proxy-hold"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {PROXY_HOLD_CHOICES.map((minutes) => (
+                    <SelectItem key={minutes} value={String(minutes)}>
+                      {HOLD_ITEMS[String(minutes)]}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </div>
           <LoadingButton
             type="submit"
             variant="outline"
@@ -225,8 +276,8 @@ function StartExitsControl({ startPool }: { startPool: ProxyCardProps["startPool
             Start exits
           </LoadingButton>
           <p className="text-muted-foreground text-xs">
-            Holds exits on all three runners for 30 minutes, sends no clicks, and
-            clears a previous stop.
+            Holds exits on all three runners for the chosen time, sends no clicks,
+            and clears a previous stop.
           </p>
         </div>
       </form>
@@ -343,6 +394,9 @@ export function ProxyCard({
   const exits = pool.exits;
   const buckets = reported?.buckets ?? [];
   const failure = reported?.lastError ?? null;
+  // One sentence for a parked pool: it is not thin supply and it will not
+  // refill on its own, so "0 ready" must never be the whole story.
+  const parkedSentence = parkedPoolSentence(pool.parked, failure);
   const reconnects = reported?.reconnects ?? 0;
   const refills = reported?.refills ?? 0;
   const { open, onOpenChange } = useCardDisclosure("email-proxy-card");
@@ -360,6 +414,7 @@ export function ProxyCard({
             <CollapsibleCardTitle
               icon={<Network className="size-4" />}
               testId="email-proxy-trigger"
+              level={3}
             >
               Tuxler exits
             </CollapsibleCardTitle>
@@ -436,6 +491,13 @@ export function ProxyCard({
             >
               The last report arrived {reportAge}; nothing here is live.
             </p>
+          ) : parkedSentence !== null ? (
+            <p
+              className="text-sm font-medium"
+              data-testid="email-proxy-condition"
+            >
+              {parkedSentence}
+            </p>
           ) : verdict.status === "ok" ? null : (
             <p
               className="text-sm font-medium"
@@ -450,7 +512,7 @@ export function ProxyCard({
           <CardContent className="grid gap-4">
             {/* The headline is above; the body adds only the reason, never a
                 second copy of the condition. */}
-            {disabled || stopped || stale || verdict.status === "ok" ? null : (
+            {disabled || stopped || stale || parkedSentence !== null || verdict.status === "ok" ? null : (
               <p
                 className="text-muted-foreground text-sm"
                 data-testid="email-proxy-detail"
@@ -458,7 +520,6 @@ export function ProxyCard({
                 {verdict.detail}
               </p>
             )}
-
             <section className="grid gap-3 border-t pt-4">
               <h4 className="text-sm font-medium">Start and stop the exits</h4>
               <StartExitsControl startPool={startPool} />
@@ -473,12 +534,19 @@ export function ProxyCard({
                 </p>
               ) : (
                 <ul className="grid gap-1 text-sm">
-                  {exits.map((exit) => (
+                  {exits.map((exit, index) => (
                     <li
-                      key={`${exit.ip}:${exit.city ?? ""}`}
+                      key={exitKey(exit, index)}
                       className="flex flex-wrap items-baseline gap-x-3 gap-y-1"
+                      data-testid="email-proxy-exit"
                     >
                       <span className="font-mono text-xs">{exit.ip}</span>
+                      <span
+                        className="text-muted-foreground font-mono text-xs"
+                        data-testid="email-proxy-exit-port"
+                      >
+                        {exit.port === null ? "port not reported" : `port ${exit.port}`}
+                      </span>
                       <span>{[exit.city, exit.state].filter(Boolean).join(", ") || "City not reported"}</span>
                       <span className="text-muted-foreground font-mono text-xs">
                         {exit.country} · {asnLabel(exit.asn) ?? "ASN not reported"}

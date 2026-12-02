@@ -17,7 +17,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   POOL_START_CREDENTIALS,
-  POOL_START_HOLD_MINUTES,
   POOL_SWITCH_ENV,
   startPool,
   stopPool,
@@ -25,6 +24,11 @@ import {
   type PoolStartDeps,
   type PoolStopDeps,
 } from "./pool-control";
+import {
+  PROXY_HOLD_DEFAULT_MINUTES,
+  PROXY_HOLD_MAX_MINUTES,
+  PROXY_HOLD_MIN_MINUTES,
+} from "./proxy-policy";
 import { decideDue } from "./sources";
 import { RUNNER_OSES, type RunnerOs } from "./runner-os";
 import type { DispatchOutcome, PoolHoldInput, PoolRunStop, PoolStopOutcome } from "@/lib/github/dispatch";
@@ -104,6 +108,8 @@ function harness(
     switchValue?: string | undefined;
     secrets?: Partial<Record<string, string | undefined>>;
     poolTarget?: number;
+    /** The submitted hold; `undefined` is a form that sent none. */
+    holdMinutes?: unknown;
     failDispatch?: (os: RunnerOs) => boolean;
     failHoldWrite?: boolean;
   } = {},
@@ -146,6 +152,7 @@ function harness(
         ? overrides.secrets?.[name]
         : "configured-value",
     readPoolTarget: async () => overrides.poolTarget ?? 5,
+    holdMinutes: overrides.holdMinutes,
     recordDispatch: async (at: Date) => {
       records.push(at);
     },
@@ -281,8 +288,12 @@ test("Start clears every hold and dispatches one pool-only run per system", asyn
     "one pool-only run per operating system",
   );
   for (const dispatch of fake.dispatches) {
-    assert.equal(dispatch.holdMinutes, POOL_START_HOLD_MINUTES);
-    assert.equal(POOL_START_HOLD_MINUTES, 30, "the default hold is thirty minutes");
+    assert.equal(
+      dispatch.holdMinutes,
+      PROXY_HOLD_DEFAULT_MINUTES,
+      "a form with no hold takes the default",
+    );
+    assert.equal(PROXY_HOLD_DEFAULT_MINUTES, 30, "the default hold is thirty minutes");
     assert.equal(dispatch.target, 5, "the saved pool target travels with the run");
     assert.equal(dispatch.enabled, true, "the run's own switch is sent as true");
   }
@@ -295,6 +306,47 @@ test("Start clears every hold and dispatches one pool-only run per system", asyn
     ALL.map((os) => [os, "started"]),
     "every system gets its own result row",
   );
+});
+
+test("Start dispatches the hold the operator chose, not a hard-coded one", async () => {
+  for (const chosen of [15, 60, 120]) {
+    const fake = harness({ holdMinutes: String(chosen) });
+    const result = await startPool(fake.deps);
+
+    assert.equal(result.ok, true, `${chosen} minutes is inside the workflow's range`);
+    assert.deepEqual(
+      fake.dispatches.map((dispatch) => dispatch.holdMinutes),
+      [chosen, chosen, chosen],
+      `every system is asked to hold for the chosen ${chosen} minutes`,
+    );
+    assert.match(
+      result.message ?? "",
+      new RegExp(`${chosen} minutes`),
+      "the sentence names the hold that was actually dispatched",
+    );
+    const ubuntu = result.systems.find((system) => system.os === "ubuntu");
+    assert.match(
+      ubuntu?.detail ?? "",
+      new RegExp(`${chosen} minutes`),
+      "each system's own row states the chosen hold",
+    );
+  }
+});
+
+test("a hold outside the workflow's 5–120 minutes is refused, and nothing is dispatched", async () => {
+  for (const bad of [0, 4, 121, 2.5, -30, "soon", ""]) {
+    const fake = harness({ holdMinutes: bad });
+    const result = await startPool(fake.deps);
+
+    assert.equal(result.ok, false, `${JSON.stringify(bad)} is not a hold`);
+    assert.equal(result.refused, true, "the refusal happens before anything is changed");
+    assert.match(result.error ?? "", /hold/i, "the refusal names the hold");
+    assert.match(result.error ?? "", new RegExp(String(PROXY_HOLD_MIN_MINUTES)));
+    assert.match(result.error ?? "", new RegExp(String(PROXY_HOLD_MAX_MINUTES)));
+    assert.deepEqual(fake.dispatches, [], "an out-of-range hold dispatches nothing");
+    assert.deepEqual(fake.holds, [], "and it does not clear a previous stop");
+    assert.equal(fake.records.length, 0, "nothing was queued, so nothing is recorded");
+  }
 });
 
 test("Start clears a previous stop, so the next tick sees the systems as schedulable", async () => {

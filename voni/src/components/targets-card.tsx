@@ -393,6 +393,7 @@ export function TargetsCard({
           <CollapsibleCardTitle
             icon={<Link2 className="size-4" />}
             testId="email-targets-trigger"
+            level={3}
           >
             Targets
           </CollapsibleCardTitle>

@@ -1087,6 +1087,7 @@ export function createExitPool(options: ExitPoolOptions): ExitPool {
         .map((entry) => ({
           exitId: entry.exit.id,
           ip: entry.exit.ip,
+          port: entry.exit.port,
           country: entry.exit.countryIso || "US",
           asn: String(entry.exit.asn.asn),
           city: entry.exit.city,

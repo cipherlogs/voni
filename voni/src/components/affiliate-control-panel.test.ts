@@ -116,13 +116,16 @@ test("the shared click table filters by link chips, not client state", () => {
   assert.doesNotMatch(panel, /<Tabs/);
 });
 
-test("the Grafana card states no 24-hour total of its own", () => {
-  // Ticket 13. The card used to print its own "Last 24 hours" block, a second
-  // total beside the console's scoped one. A scope's total now renders once, in
-  // the activity header, from the derived state — so the card body carries the
-  // check's facts and controls only.
+test("the Grafana card states its own 24-hour total once, from the derived field", () => {
+  // US 26/28. Ticket 13 removed a second, unscoped "Last 24 hours" block. The
+  // one remaining figure is this source's own scope, handed down by the console
+  // derivation — never a card-local aggregate and never the activity table's
+  // selected-scope total.
   assert.doesNotMatch(panel, /<SourceStatsSection/);
   assert.doesNotMatch(panel, /data-testid="email-control-grafana-stats"/);
+  assert.match(panel, /clicksLast24h,/, "the total arrives as a derived prop");
+  assert.match(panel, /recent: \{/, "the header states it");
+  assert.match(panel, /formatCount\(clicksLast24h\)/, "the figure is the prop, not a sum");
   assert.equal(
     panel.split('label="24h total"').length - 1,
     1,
