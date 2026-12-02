@@ -12,7 +12,7 @@ import {
   type BrowserCheckInput,
 } from "../src/lib/github/dispatch";
 import { MAX_JOB_SECONDS } from "../src/lib/email/sources";
-import type { RunnerOs } from "../src/lib/email/click-report";
+import type { RunnerOs } from "../src/lib/email/runner-os";
 import {
   EGRESS_LAUNCH_ARGS,
   exitContextProxy,

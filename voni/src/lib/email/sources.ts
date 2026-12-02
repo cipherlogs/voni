@@ -16,6 +16,8 @@
  * pinned by tests. This follows it for the runner-produced source.
  */
 
+import { RUNNER_OSES, type RunnerOs } from "./runner-os";
+
 /**
  * The intervals a runner source may be set to, in seconds.
  *
@@ -92,16 +94,10 @@ export const CLICKS_PER_SEGMENT_BUDGET = 7;
 export const RUNNER_STARTUP_SECONDS = 100;
 
 /**
- * The operating systems a runner source runs on.
- *
- * This is the same closed set the click intake enforces (`RUNNER_OS_VALUES` in
- * `./click-report.ts`). The copy is deliberate: `click-report` pulls in
- * `node:crypto`, and this module is imported by a client component. A test
- * asserts the two lists stay identical, so the duplication cannot drift.
+ * The operating systems a runner source runs on, and the `RunnerOs` type its
+ * signatures take, live in `./runner-os` — dependency-free, so a client card
+ * reads the same list the scheduler does.
  */
-export const RUNNER_OSES = ["ubuntu", "windows", "macos"] as const;
-
-export type RunnerOs = (typeof RUNNER_OSES)[number];
 
 /**
  * GitHub's hard job ceiling is six hours. A window longer than this is realised

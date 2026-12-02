@@ -22,7 +22,7 @@ import { healthFromPoolReport } from "./proxy-health";
 import type { ProxyHealthData } from "./proxy-policy";
 import type { TuxlerPoolReport } from "./pool-report";
 import type { SourceConfig } from "./source-config";
-import { RUNNER_OSES, type RunnerOs } from "./sources";
+import { RUNNER_OSES, type RunnerOs } from "./runner-os";
 import type { TargetView } from "./target-state";
 import {
   CONSOLE_WINDOW_HOURS,
@@ -153,6 +153,7 @@ function rows(overrides: Partial<ConsoleRows> = {}): ConsoleRows {
   return {
     now: NOW,
     targets: [target("a")],
+    activeTargets: [target("a")],
     grafanaCheck: {
       enabled: true,
       frequencyMs: 300_000,

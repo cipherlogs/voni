@@ -17,7 +17,8 @@ import {
   type DispatchOutcome,
 } from "@/lib/github/dispatch";
 import type { SourceConfig } from "@/lib/email/source-config";
-import { windowRemainingSeconds, type RunnerOs } from "@/lib/email/sources";
+import { windowRemainingSeconds } from "@/lib/email/sources";
+import type { RunnerOs } from "@/lib/email/runner-os";
 import type { TargetSelection } from "@/lib/email/target-selection";
 import { POST, runSourceTick, type SourceTickDeps } from "./route";
 

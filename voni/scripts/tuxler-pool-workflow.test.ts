@@ -12,7 +12,7 @@ import {
   poolHoldRunName,
   type PoolHoldInput,
 } from "../src/lib/github/dispatch";
-import { RUNNER_OS_VALUES, type RunnerOs } from "../src/lib/email/click-report";
+import { RUNNER_OS_VALUES, type RunnerOs } from "../src/lib/email/runner-os";
 
 /**
  * The pool-only workflow is a contract with a file this test cannot run: a

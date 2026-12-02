@@ -25,7 +25,8 @@ import {
   type PoolStartDeps,
   type PoolStopDeps,
 } from "./pool-control";
-import { decideDue, RUNNER_OSES, type RunnerOs } from "./sources";
+import { decideDue } from "./sources";
+import { RUNNER_OSES, type RunnerOs } from "./runner-os";
 import type { DispatchOutcome, PoolHoldInput, PoolRunStop, PoolStopOutcome } from "@/lib/github/dispatch";
 
 /** The three systems, in the order every sentence names them. */
@@ -319,6 +320,7 @@ test("with the pool switch off, Start refuses, names the switch and changes noth
   const result = await startPool(fake.deps);
 
   assert.equal(result.ok, false);
+  assert.equal(result.refused, true, "a switch refusal is refused before anything ran");
   assert.match(result.error ?? "", new RegExp(POOL_SWITCH_ENV), "the refusal quotes the variable");
   assert.deepEqual(fake.dispatches, [], "nothing is dispatched when the switch is off");
   assert.deepEqual(fake.holds, [], "the hold is not cleared for a start that did not happen");
@@ -394,6 +396,11 @@ test("a start where every dispatch fails records nothing", async () => {
   const result = await startPool(fake.deps);
 
   assert.equal(result.ok, false);
+  assert.notEqual(
+    result.refused,
+    true,
+    "a start that reached the dispatcher is a result, not a refusal",
+  );
   assert.deepEqual(result.dispatched, []);
   assert.equal(fake.records.length, 0, "a dispatch that never happened is not recorded");
 });

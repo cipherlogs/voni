@@ -23,7 +23,6 @@
 import { and, asc, count, desc, eq, gte, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { affiliateClicks, tuxlerPoolReports } from "@/lib/db/schema";
-import type { RunnerOs } from "@/lib/email/click-report";
 import {
   POOL_REPORT_PRODUCER,
   type TuxlerPoolReport,
@@ -33,7 +32,7 @@ import {
   newestClickByOs,
   readSourceConfig,
 } from "@/lib/email/source-config";
-import { RUNNER_OSES } from "@/lib/email/sources";
+import { RUNNER_OSES, type RunnerOs } from "@/lib/email/runner-os";
 
 /** The three windows the panel states, largest last. */
 export const LIVE_WINDOW_MINUTES = [5, 60, 1440] as const;

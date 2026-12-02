@@ -27,7 +27,7 @@ import { Input } from "@/components/ui/input";
 import type { ControlState, PoolControlState } from "@/app/email/actions";
 import type { ConsoleState } from "@/lib/email/console-state";
 import type { PoolSystemOutcome } from "@/lib/email/pool-control";
-import { RUNNER_OSES } from "@/lib/email/sources";
+import { RUNNER_OSES } from "@/lib/email/runner-os";
 import {
   PROXY_COUNTRY,
   PROXY_POOL_MAX,
@@ -117,14 +117,14 @@ const INITIAL_POOL: PoolControlState = { ok: false };
  * credential is unset, the page grant is gone. Those are the only results that
  * get an inline Alert beside the control; everything else is the toast, which
  * is `/email`'s one action-result surface.
+ *
+ * The result carries the answer (`refused`), rather than the card inferring it
+ * from three empty outcome arrays: a result that reached the systems and failed
+ * is still a result with something to read, and must not be mistaken for a
+ * refusal just because one of its arrays is empty.
  */
 function isBlockingRefusal(state: PoolControlState): boolean {
-  return (
-    typeof state.error === "string" &&
-    (state.systems?.length ?? 0) === 0 &&
-    (state.dispatched?.length ?? 0) === 0 &&
-    (state.failed?.length ?? 0) === 0
-  );
+  return state.refused === true;
 }
 
 /**

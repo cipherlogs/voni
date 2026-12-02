@@ -1676,7 +1676,7 @@ test("Start and Stop gate inside their bodies before they reach GitHub", () => {
     const body = fnBody(name);
     assert.match(
       body,
-      /if \(!\(await requirePageUnlock\(\)\)\) return \{ ok: false, error: LOCKED\.error \};/,
+      /if \(!\(await requirePageUnlock\(\)\)\) \{?\s*return \{ ok: false, refused: true, error: LOCKED\.error \};/,
       `${name} refuses without the page grant`,
     );
   }

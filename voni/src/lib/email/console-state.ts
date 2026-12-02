@@ -37,7 +37,12 @@
 import type { AffiliateClickRow } from "./clicks";
 import type { ClickProducer, ClickProxyKind } from "./click-report";
 import type { LiveSnapshot } from "./live";
-import { paceRange } from "./pace";
+import { formatCount } from "./format";
+import {
+  UNSAVED_INTERVAL_SECONDS,
+  UNSAVED_WINDOW_SECONDS,
+  paceRange,
+} from "./pace";
 import {
   effectivePoolLimit,
   reportedPoolLimit,
@@ -50,11 +55,8 @@ import {
   type ProxySettings,
 } from "./proxy-policy";
 import type { SourceConfig } from "./source-config";
-import {
-  RUNNER_OSES,
-  clicksPerDay as runnerClicksPerDay,
-  type RunnerOs,
-} from "./sources";
+import { RUNNER_OSES, type RunnerOs } from "./runner-os";
+import { clicksPerDay as runnerClicksPerDay } from "./sources";
 import type { TargetView } from "./target-state";
 import { clicksPerDay as grafanaClicksPerDay } from "./volume";
 
@@ -225,6 +227,15 @@ export interface FailureGroup {
 export interface ConsoleRows {
   now: Date;
   targets: readonly TargetView[];
+  /**
+   * The enabled subset of `targets`, derived once by the caller.
+   *
+   * The pace and the runner summary both count "the targets that will actually
+   * run", and the page needs the same list to hand `summariseRunnerClicks`.
+   * Passing it in is what keeps that derivation to one filter: `targets` stays
+   * the card's full list, this stays the one the arithmetic uses.
+   */
+  activeTargets: readonly TargetView[];
   grafanaCheck: GrafanaCheckRow | null;
   /** Click totals for the window, Grafana only. */
   grafanaTotals: ConsoleTotals;
@@ -243,10 +254,6 @@ export interface ConsoleRows {
 
 /** The one producer the console schedules itself. */
 const GITHUB: ConsoleSourceId = "github";
-
-function formatRate(value: number): string {
-  return value.toLocaleString("en-US");
-}
 
 function inScope(scope: ClickScope, producer: ClickProducer): boolean {
   return scope === "all" || scope === producer;
@@ -289,15 +296,15 @@ function volumeBasis(
   grafana: number | null,
   github: number,
 ): string {
-  const head = `${formatRate(total)} clicks/day`;
+  const head = `${formatCount(total)} clicks/day`;
   const parts: string[] = [];
 
   if (grafana === null) {
     parts.push("Grafana's check could not be read, so its volume is not counted");
   } else {
-    parts.push(`${formatRate(grafana)} from Grafana's check`);
+    parts.push(`${formatCount(grafana)} from Grafana's check`);
   }
-  parts.push(`${formatRate(github)} from the GitHub schedule`);
+  parts.push(`${formatCount(github)} from the GitHub schedule`);
 
   if (total === 0 && grafana !== null) {
     return `${head}: no enabled source is scheduled to send clicks.`;
@@ -357,7 +364,7 @@ function toClickRow(row: AffiliateClickRow): ClickRow {
  * active target count. Two calls with the same input return equal state.
  */
 export function deriveConsoleState(input: ConsoleRows): ConsoleState {
-  const activeTargets = input.targets.filter((target) => target.enabled);
+  const { activeTargets } = input;
 
   // --- sources -------------------------------------------------------------
   const grafanaPerDay = grafanaVolume(input.grafanaCheck);
@@ -400,8 +407,8 @@ export function deriveConsoleState(input: ConsoleRows): ConsoleState {
   };
 
   const paceSettings = {
-    intervalSeconds: input.github?.intervalSeconds ?? 15,
-    windowSeconds: input.github?.windowSeconds ?? 86_400,
+    intervalSeconds: input.github?.intervalSeconds ?? UNSAVED_INTERVAL_SECONDS,
+    windowSeconds: input.github?.windowSeconds ?? UNSAVED_WINDOW_SECONDS,
     targetCount: activeTargets.length,
     osCount: RUNNER_OSES.length,
   };

@@ -14,6 +14,8 @@
  * the reason names the allowance.
  */
 
+import { formatCount } from "@/lib/email/format";
+
 /** One click per VU every 1.5 s — the pace a browser-shaped visit holds up. */
 export const SECONDS_PER_CLICK = 1.5;
 
@@ -88,13 +90,6 @@ function splitEvenly(count: number): number[] {
   const percents = Array.from({ length: count }, () => base);
   percents[0] += 100 - base * count;
   return percents;
-}
-
-/** Deterministic grouping; the same string on the server and in the browser. */
-const COUNT_FORMAT = new Intl.NumberFormat("en-US");
-
-function formatCount(value: number): string {
-  return COUNT_FORMAT.format(value);
 }
 
 /**

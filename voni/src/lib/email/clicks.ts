@@ -5,20 +5,24 @@
  * a live view of the target: rows are written once, keyed by nothing but their
  * own id, and never updated. The guard on `target` mirrors the pool's: an
  * absolute http(s) URL or a bug, nothing resolved against an implicit origin.
+ *
+ * The table's pure half — which page is open, which columns a scope fills — is
+ * `./click-table`, so the client panel can import it without this module's
+ * Drizzle and `node:*` graph. This file reads that half; it does not restate it.
  */
 
 import { and, avg, count, desc, eq, gte, isNotNull, max } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { affiliateClicks } from "@/lib/db/schema";
+import { CLICK_SOURCE_PARAM, clampClickPage } from "@/lib/email/click-table";
 import {
   CLICK_PRODUCERS,
   type ClickFailureReason,
   type ClickProducer,
   type ClickProxyKind,
-  type RunnerOs,
 } from "@/lib/email/click-report";
 import { baseTargetUrl } from "@/lib/email/pool";
-import { RUNNER_OSES } from "@/lib/email/sources";
+import { RUNNER_OSES, type RunnerOs } from "@/lib/email/runner-os";
 
 /** What one visit recorded. `ranAt` is when the edge saw the click, not insert time. */
 export type AffiliateClickReport = {
@@ -55,15 +59,10 @@ export const AFFILIATE_CLICK_MAX_LIMIT = 200;
 export const AFFILIATE_CLICK_DEFAULT_WINDOW_HOURS = 24;
 
 /**
- * The shared click table's source filter lives in the query string, not in
- * client state: `?source=grafana` is the whole contract, so a copied URL opens
- * the same narrowed table and a reload cannot lose it.
- *
  * `all` is spelled out rather than left implicit so the "All" chip has a link
  * like every other chip; an absent, repeated or unrecognised value resolves to
  * All, never to an error the reader has to decode.
  */
-export const CLICK_SOURCE_PARAM = "source";
 export const CLICK_SOURCE_ALL = "all";
 
 export type ClickSourceChip = {
@@ -102,122 +101,6 @@ export function parseClickSource(
   const value = first.trim().toLowerCase();
   return (
     CLICK_SOURCE_CHIPS.find((chip) => chip.value === value)?.producer ?? null
-  );
-}
-
-/**
- * Which page of history is open. `?page=` is the whole contract: a copied URL
- * opens the same page, and an absent, repeated, empty or nonsense value is the
- * newest page rather than an error the reader has to decode.
- */
-export const CLICK_PAGE_PARAM = "page";
-
-/**
- * A page number an operator may ask for. The bound is a guard against a
- * hand-edited URL turning into an absurd offset; it is not a product limit —
- * 20 rows a page reaches a million clicks well inside it.
- */
-export const CLICK_PAGE_MAX = 100_000;
-
-/** The 1-based page a `?page=` value asks for; anything unusable is page one. */
-export function parseClickPage(raw: string | string[] | undefined): number {
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof first !== "string") return 1;
-  const value = Number.parseInt(first.trim(), 10);
-  if (!Number.isFinite(value) || value < 1) return 1;
-  return Math.min(value, CLICK_PAGE_MAX);
-}
-
-/**
- * The link to one page of one scope. Page one omits the parameter, and the
- * scope is carried through, so "Older" never drops the filter the reader chose.
- */
-export function clickPageHref(
-  producer: ClickProducer | null,
-  page: number,
-): string {
-  const params = new URLSearchParams();
-  if (producer !== null) params.set(CLICK_SOURCE_PARAM, producer);
-  const bounded = Math.min(Math.max(1, Math.trunc(page)), CLICK_PAGE_MAX);
-  if (bounded > 1) params.set(CLICK_PAGE_PARAM, String(bounded));
-  const query = params.toString();
-  return query === "" ? "/email" : `/email?${query}`;
-}
-
-/**
- * One table column, named by an id the panel renders and a label it shows.
- *
- * The set is not fixed: a scope shows the columns it can fill, so no reader has
- * to interpret a column that is empty in every row.
- */
-export type ClickTableColumnId =
-  | "time"
-  | "target"
-  | "source"
-  | "exit"
-  | "device"
-  | "browser"
-  | "userAgent"
-  | "status"
-  | "ms"
-  | "finalHost";
-
-export type ClickTableColumn = {
-  id: ClickTableColumnId;
-  label: string;
-};
-
-export const CLICK_TABLE_COLUMNS: readonly ClickTableColumn[] = [
-  { id: "time", label: "Time" },
-  { id: "target", label: "Target host" },
-  { id: "source", label: "Source" },
-  { id: "exit", label: "Exit" },
-  { id: "device", label: "Device" },
-  { id: "browser", label: "Browser" },
-  { id: "userAgent", label: "User-Agent" },
-  { id: "status", label: "Status" },
-  { id: "ms", label: "ms" },
-  { id: "finalHost", label: "Final host" },
-];
-
-/**
- * Whether the scope's clicks can carry an exit at all. Grafana reports a status
- * and never an exit; a one-off click runs from voni's own server, so it leaves
- * no proxy exit either. Only the browser runner does.
- */
-function scopeRecordsExit(scope: ClickProducer | null): boolean {
-  return scope === null || scope === "github";
-}
-
-/** The two observations that decide whether a scope recorded a status. */
-export type ClickStatusEvidence = {
-  /** The rows the table is about to render. */
-  rows: readonly { status: number | null }[];
-  /** The scope's grouped status buckets for the window. */
-  byStatus: readonly { status: number | null; count?: number }[];
-};
-
-/**
- * The columns for one scope, chosen rather than fixed.
- *
- * An exit column only where the producer records exits (never for Grafana or a
- * one-off click), and a status column only where a status was actually
- * recorded — a column that would say "not recorded" in every row is a column of
- * noise, so it is dropped. Where the column is shown, a row without a status
- * says so in words (the panel renders it), never an empty pill.
- */
-export function clickTableColumns(
-  scope: ClickProducer | null,
-  evidence: ClickStatusEvidence,
-): ClickTableColumn[] {
-  const statusRecorded =
-    evidence.rows.some((row) => row.status !== null) ||
-    evidence.byStatus.some((row) => row.status !== null);
-
-  return CLICK_TABLE_COLUMNS.filter(
-    (column) =>
-      (column.id !== "exit" || scopeRecordsExit(scope)) &&
-      (column.id !== "status" || statusRecorded),
   );
 }
 
@@ -328,7 +211,7 @@ export function affiliateClicksPage(
   page: number = 1,
 ) {
   const size = clampClickLimit(limit);
-  const offset = (parseClickPage(String(page)) - 1) * size;
+  const offset = (clampClickPage(page) - 1) * size;
 
   const query = db
     .select({

@@ -25,17 +25,6 @@ export type ActionFeedbackState = {
   warning?: string | null;
 };
 
-/**
- * Deterministic grouping, so the server and client render the same digits.
- * One formatter for the whole console — a second one is how two cards start
- * disagreeing about the same number.
- */
-const COUNT_FORMAT = new Intl.NumberFormat("en-US");
-
-export function formatCount(value: number): string {
-  return COUNT_FORMAT.format(value);
-}
-
 /** What a toast's action button does: visit a run, or copy a command. */
 export type ActionToastAction = {
   label: string;

@@ -9,16 +9,18 @@ import { count, getTableColumns } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { affiliateClicks } from "@/lib/db/schema";
 import {
+  clickPageHref,
+  clickTableColumns,
+  parseClickPage,
+} from "./click-table";
+import {
   AFFILIATE_CLICK_DEFAULT_LIMIT,
   AFFILIATE_CLICK_MAX_LIMIT,
   affiliateClicksPage,
   assertClickTarget,
   clampClickLimit,
-  clickPageHref,
   clickSourceChips,
   clickStatsWhere,
-  clickTableColumns,
-  parseClickPage,
   parseClickSource,
   recordAffiliateClick,
   runnerClicksSincePage,
@@ -386,6 +388,24 @@ test("pagination: a page is a bounded, positive, whole number", () => {
     parseClickPage(String(Number.MAX_SAFE_INTEGER)),
     100_000,
     "an absurd page is clamped, not handed to the query as an offset",
+  );
+});
+
+test("pagination: one clamp bounds the URL parser, the link and the query", () => {
+  assert.equal(
+    parseClickPage(String(Number.MAX_SAFE_INTEGER)),
+    100_000,
+    "an absurd page is clamped, not handed to the query as an offset",
+  );
+  assert.equal(
+    clickPageHref(null, Number.MAX_SAFE_INTEGER),
+    "/email?page=100000",
+    "a link clamps to the same bound",
+  );
+  const absurd = affiliateClicksPage(20, "github", Number.MAX_SAFE_INTEGER);
+  assert.ok(
+    absurd.toSQL().params.includes((100_000 - 1) * 20),
+    "the query offset uses the same bound, with no second clamp",
   );
 });
 

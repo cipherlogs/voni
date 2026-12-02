@@ -13,7 +13,10 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import type { ControlState } from "@/app/email/actions";
+import { formatCount } from "@/lib/email/format";
 import {
+  UNSAVED_INTERVAL_SECONDS,
+  UNSAVED_WINDOW_SECONDS,
   describePace,
   passesFor,
   planPace,
@@ -65,10 +68,6 @@ export type PaceCardProps = {
 
 const INITIAL: ControlState = { ok: false };
 
-function formatPerDay(value: number): string {
-  return value.toLocaleString("en-US");
-}
-
 export function PaceCard({
   settings,
   targetCount,
@@ -84,8 +83,8 @@ export function PaceCard({
   const [target, setTarget] = useState<number>(() => currentPerDay);
   const plan: PacePlan = planPace(
     {
-      intervalSeconds: settings?.intervalSeconds ?? 15,
-      windowSeconds: settings?.windowSeconds ?? 86_400,
+      intervalSeconds: settings?.intervalSeconds ?? UNSAVED_INTERVAL_SECONDS,
+      windowSeconds: settings?.windowSeconds ?? UNSAVED_WINDOW_SECONDS,
       targetCount,
       osCount,
     },
@@ -121,7 +120,7 @@ export function PaceCard({
           <div data-testid="email-pace-now">
             <p className="text-muted-foreground font-mono text-xs">Configured</p>
             <p className="text-2xl font-semibold tracking-tight">
-              {formatPerDay(currentPerDay)}
+              {formatCount(currentPerDay)}
               <span className="text-muted-foreground ml-1 text-sm font-normal">
                 clicks/day
               </span>
@@ -135,7 +134,7 @@ export function PaceCard({
           <div data-testid="email-pace-measured">
             <p className="text-muted-foreground font-mono text-xs">Measured</p>
             <p className="text-2xl font-semibold tracking-tight">
-              {formatPerDay(measuredPerDay)}
+              {formatCount(measuredPerDay)}
               <span className="text-muted-foreground ml-1 text-sm font-normal">
                 clicks/day
               </span>
@@ -148,7 +147,7 @@ export function PaceCard({
           <div data-testid="email-pace-ceiling">
             <p className="text-muted-foreground font-mono text-xs">Ceiling</p>
             <p className="text-2xl font-semibold tracking-tight">
-              {formatPerDay(pace.ceiling)}
+              {formatCount(pace.ceiling)}
               <span className="text-muted-foreground ml-1 text-sm font-normal">
                 clicks/day
               </span>
@@ -172,7 +171,7 @@ export function PaceCard({
               onClick={() => setTarget(minPerDay)}
               disabled={saving}
             >
-              Slowest ({formatPerDay(minPerDay)})
+              Slowest ({formatCount(minPerDay)})
             </Button>
             <Button
               type="button"
@@ -183,7 +182,7 @@ export function PaceCard({
               }
               disabled={saving}
             >
-              Half ({formatPerDay(Math.round((minPerDay + maxPerDay) / 2))})
+              Half ({formatCount(Math.round((minPerDay + maxPerDay) / 2))})
             </Button>
             <Button
               type="button"
@@ -192,7 +191,7 @@ export function PaceCard({
               onClick={() => setTarget(maxPerDay)}
               disabled={saving}
             >
-              As fast as possible ({formatPerDay(maxPerDay)})
+              As fast as possible ({formatCount(maxPerDay)})
             </Button>
           </div>
 
@@ -216,11 +215,14 @@ export function PaceCard({
               className="max-w-48"
             />
             <FieldDescription>
-              Range at the current settings: {formatPerDay(minPerDay)} to{" "}
-              {formatPerDay(maxPerDay)} clicks/day. The window
-              ({Math.round((settings?.windowSeconds ?? 86_400) / 3_600)} h a
-              day) and the interval (
-              {settings?.intervalSeconds ?? 15} s) are on the GitHub card below.
+              Range at the current settings: {formatCount(minPerDay)} to{" "}
+              {formatCount(maxPerDay)} clicks/day. The window (
+              {Math.round(
+                (settings?.windowSeconds ?? UNSAVED_WINDOW_SECONDS) / 3_600,
+              )}{" "}
+              h a day) and the interval (
+              {settings?.intervalSeconds ?? UNSAVED_INTERVAL_SECONDS} s) are on
+              the GitHub card below.
             </FieldDescription>
           </Field>
 
@@ -228,9 +230,9 @@ export function PaceCard({
             <p className="text-sm">
               This saves{" "}
               <span className="font-medium">
-                about {formatPerDay(plan.projectedPerDay)} clicks/day
+                about {formatCount(plan.projectedPerDay)} clicks/day
               </span>{" "}
-              — {describePace(plan, settings?.intervalSeconds ?? 15)}.
+              — {describePace(plan, settings?.intervalSeconds ?? UNSAVED_INTERVAL_SECONDS)}.
             </p>
             <p className="text-muted-foreground text-xs">
               {plan.passes} pass{plan.passes === 1 ? "" : "es"} per run
