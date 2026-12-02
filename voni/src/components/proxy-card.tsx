@@ -475,7 +475,8 @@ export function ProxyCard({
               className="text-sm font-medium"
               data-testid="email-proxy-condition"
             >
-              The GitHub source is off, so nothing schedules the exits.
+              The GitHub source is off, so no clicks are scheduled; Start exits
+              still holds the pool on its own.
             </p>
           ) : stopped ? (
             <p

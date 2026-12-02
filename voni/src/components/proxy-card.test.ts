@@ -237,6 +237,16 @@ test("a held pool reads Stopped, which is not Live and not a crash", () => {
   assert.match(card, /Stopped: nothing dispatches the exits until Start\./);
   assert.match(
     card,
+    /no clicks are scheduled; Start exits\s+still holds the pool on its own/,
+    "a disabled source must not claim nothing can schedule the exits while Start is on the card",
+  );
+  assert.doesNotMatch(
+    card,
+    /nothing schedules the exits/,
+    "the disabled sentence contradicted the pool-only Start control",
+  );
+  assert.match(
+    card,
     /const showLastReport = pool\.ready > 0 && pool\.live === "none"/,
     "the last report's count is not presented as the pool's current state",
   );
