@@ -30,9 +30,9 @@ test("the pace control is on the page itself, not inside a folded card", () => {
 });
 
 test("the card offers the three intents an operator has: slower, half, fastest", () => {
-  assert.match(card, /Slowest \(\{formatPerDay\(minPerDay\)\}\)/);
-  assert.match(card, /As fast as possible \(\{formatPerDay\(maxPerDay\)\}\)/);
-  assert.match(card, /Half \(\{(?:formatPerDay|Math\.round)/);
+  assert.match(card, /Slowest \(\{formatCount\(minPerDay\)\}\)/);
+  assert.match(card, /As fast as possible \(\{formatCount\(maxPerDay\)\}\)/);
+  assert.match(card, /Half \(\{(?:formatCount|Math\.round)/);
 });
 
 test("the ceiling is stated, with the reason it is the ceiling", () => {
@@ -45,7 +45,7 @@ test("every number the card shows is a field of the derived pace", () => {
   assert.match(card, /import \{[^}]*planPace[^}]*\} from "@\/lib\/email\/pace"/);
   assert.match(card, /const currentPerDay = pace\.configured/);
   assert.match(card, /const measuredPerDay = pace\.measured/);
-  assert.match(card, /formatPerDay\(pace\.ceiling\)/);
+  assert.match(card, /formatCount\(pace\.ceiling\)/);
   assert.match(card, /const \[minPerDay, maxPerDay\] = pace\.range/);
   // Re-deriving any of those four on the card is how the pace panel and the
   // GitHub card used to quote different daily rates.

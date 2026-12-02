@@ -252,7 +252,7 @@ test("the outcome is a toast; only a blocking refusal gets an inline Alert", () 
   assert.match(card, /warning: "Partly started"/);
   assert.match(
     card,
-    /function isBlockingRefusal\(state: PoolControlState\): boolean \{[\s\S]*?typeof state\.error === "string"[\s\S]*?\(state\.systems\?\.length \?\? 0\) === 0/,
+    /function isBlockingRefusal\(state: PoolControlState\): boolean \{[\s\S]*?state\.refused === true/,
     "an Alert is for a refusal no retry can fix inside the request",
   );
   assert.match(

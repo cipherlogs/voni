@@ -14,7 +14,7 @@ import { sql } from "drizzle-orm";
 import { organization, user } from "./auth-schema";
 // Type-only: the allowlist is parsed at the intake, and this column stores
 // nothing else. Erased at runtime, so drizzle-kit does not load email code.
-import type { RunnerOs } from "../email/click-report";
+import type { RunnerOs } from "../email/runner-os";
 import type { TuxlerPoolReport } from "../email/pool-report";
 
 // ---------------------------------------------------------------------------

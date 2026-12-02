@@ -79,7 +79,6 @@ test("the duplicate arithmetic ticket 11 listed is gone from the page", () => {
     "totalClicksPerDay",
     "githubVolume",
     "grafanaVolume",
-    "activeTargets",
     "toClickRow",
     "isProxyReportStale",
     "proxyReportAge",
@@ -91,6 +90,21 @@ test("the duplicate arithmetic ticket 11 listed is gone from the page", () => {
       `${duplicate} is a second computation of a fact the state holds`,
     );
   }
+
+  // The active targets are derived once on the page and handed to the state,
+  // which uses the same list for the pace and the runner summary. One filter —
+  // never a second `state.targets.rows.filter(...)` after the derivation.
+  assert.equal(
+    dataBody.match(/\.filter\(\(target\) => target\.enabled\)/g)?.length,
+    1,
+    "the active target list is filtered exactly once",
+  );
+  assert.match(dataBody, /activeTargets,/, "the one list is handed to the state");
+  assert.doesNotMatch(
+    dataBody,
+    /state\.targets\.rows\.filter/,
+    "the page never re-filters the derived rows",
+  );
 
   // Neither volume nor pace arithmetic survives on the page: both are fields.
   assert.doesNotMatch(dataBody, /clicksPerDay\(/);

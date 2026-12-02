@@ -882,14 +882,20 @@ nothing at all — it logs one line saying so.
 - `voni/src/lib/email/sources.ts` — the runner schedule domain: accepted
   intervals and windows, `clicksPerDay`, `deadAfterSeconds`, `insideWindow`,
   `windowRemainingSeconds`, `planSegments` and `decideDue`. Pure, no database.
+- `voni/src/lib/email/runner-os.ts` — the closed runner-OS set, its `RunnerOs`
+  type and `isRunnerOs` guard. Dependency-free, so a client card, the scheduler
+  and the click intake all read one list.
 - `voni/src/lib/email/source-config.ts` — the `email_sources` boundary: read
   config, newest click per OS, enable/disable, save schedule, record dispatch.
 - `voni/src/lib/email/click-simulator.ts` — one click's request shape and its
   bounded, host-allowlisted redirect chain.
 - `voni/src/lib/email/user-agents.ts` — the profile matrix, client hints, and
   the webmail Referer map. One source for every producer.
-- `voni/src/lib/email/click-report.ts` — wire shape, producer and OS
-  allowlists, parse rules, constant-time secret check.
+- `voni/src/lib/email/click-report.ts` — wire shape, producer allowlist, parse
+  rules, constant-time secret check.
+- `voni/src/lib/email/click-table.ts` — the table's pure half: the page parser
+  and its one clamp, page links, and the columns a scope fills. Client-safe, so
+  the panel imports it without the database graph.
 - `voni/src/lib/email/clicks.ts` — `recordAffiliateClick`, the reads and stats
   the console renders, the source chips, and `summariseRunnerClicks`; schema in
   `src/lib/db/schema`.

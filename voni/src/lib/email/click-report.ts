@@ -19,6 +19,7 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
+import { isRunnerOs, type RunnerOs } from "./runner-os";
 import { DEVICE_VALUES, type ClickDevice } from "./user-agents";
 
 /**
@@ -31,14 +32,6 @@ export type ClickProducer = (typeof CLICK_PRODUCERS)[number];
 
 /** An absent producer can only be a report from before the field existed. */
 export const CLICK_PRODUCER_DEFAULT: ClickProducer = "grafana";
-
-/**
- * The runner operating systems a browser producer may claim. A click from
- * anywhere else is not one this app produced, so it is refused rather than
- * stored as free text the per-OS rows could never match.
- */
-export const RUNNER_OS_VALUES = ["ubuntu", "windows", "macos"] as const;
-export type RunnerOs = (typeof RUNNER_OS_VALUES)[number];
 
 /**
  * How the Click reached the Target. Closed like the producer: the proxy card
@@ -224,9 +217,7 @@ function parseRunnerOs(raw: unknown): RunnerOs | null | undefined {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== "string") return undefined;
   const normalized = raw.trim().toLowerCase();
-  return (RUNNER_OS_VALUES as readonly string[]).includes(normalized)
-    ? (normalized as RunnerOs)
-    : undefined;
+  return isRunnerOs(normalized) ? normalized : undefined;
 }
 
 /**

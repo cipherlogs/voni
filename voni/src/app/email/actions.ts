@@ -28,15 +28,14 @@ import {
 } from "@/lib/email/source-config";
 import {
   MAX_JOB_SECONDS,
-  RUNNER_OSES,
   parseInterval,
   parseRestartSeconds,
   parseSegmentSeconds,
   parseWindowSeconds,
   parseWindowStartHour,
   windowRemainingSeconds,
-  type RunnerOs,
 } from "@/lib/email/sources";
+import { RUNNER_OSES, type RunnerOs } from "@/lib/email/runner-os";
 import { describePace, planPace } from "@/lib/email/pace";
 import {
   cancelBrowserCheckRuns,
@@ -1423,6 +1422,14 @@ export type PoolControlState = {
   message?: string;
   warning?: string;
   error?: string;
+  /**
+   * True only when the request was refused before anything was attempted: no
+   * system reached, nothing dispatched, no hold read. That is the one result
+   * the card renders as an inline Alert; every other failure travelled far
+   * enough to have a partial outcome, so it belongs in the toast like any
+   * other result. A discriminator, not an inference from three empty arrays.
+   */
+  refused?: boolean;
   /** Start and Stop: one entry per system, in `RUNNER_OSES` order. */
   systems?: PoolSystemOutcome[];
   /** Stop: the holds actually written. */
@@ -1459,7 +1466,9 @@ export async function stopPool(
   // three systems every source runs on.
   void _previous;
   void _formData;
-  if (!(await requirePageUnlock())) return { ok: false, error: LOCKED.error };
+  if (!(await requirePageUnlock())) {
+    return { ok: false, refused: true, error: LOCKED.error };
+  }
 
   const result = await runPoolStop({
     stopRuns: () => stopPoolRuns(),
@@ -1485,7 +1494,9 @@ export async function startPool(
 ): Promise<PoolControlState> {
   void _previous;
   void _formData;
-  if (!(await requirePageUnlock())) return { ok: false, error: LOCKED.error };
+  if (!(await requirePageUnlock())) {
+    return { ok: false, refused: true, error: LOCKED.error };
+  }
 
   const result = await runPoolStart({
     readSwitch: () => secret(POOL_SWITCH_ENV),

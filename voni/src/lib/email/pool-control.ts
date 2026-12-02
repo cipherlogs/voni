@@ -29,7 +29,7 @@ import type {
   PoolRunStop,
   PoolStopOutcome,
 } from "@/lib/github/dispatch";
-import { RUNNER_OSES, type RunnerOs } from "./sources";
+import { RUNNER_OSES, type RunnerOs } from "./runner-os";
 
 /**
  * The pool switch, read on the server.
@@ -235,6 +235,11 @@ export type PoolStartDeps = {
 export type PoolStartResult = {
   /** False when nothing was dispatched, or when only some systems were. */
   ok: boolean;
+  /**
+   * True only for a refusal: the checks ran and said no before a hold was
+   * touched, so there is no per-system outcome to render.
+   */
+  refused?: boolean;
   /** The full-success sentence. */
   message?: string;
   /** A partial start: it reads as a warning, never as a success. */
@@ -249,7 +254,14 @@ export type PoolStartResult = {
 
 /** A refused start claims no system it did not reach. */
 function refusal(error: string): PoolStartResult {
-  return { ok: false, error, dispatched: [], failed: [], systems: [] };
+  return {
+    ok: false,
+    refused: true,
+    error,
+    dispatched: [],
+    failed: [],
+    systems: [],
+  };
 }
 
 /**

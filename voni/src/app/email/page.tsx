@@ -42,12 +42,11 @@ import { Badge } from "@/components/ui/badge";
 import { PUBLIC_CONTAINER } from "@/lib/public-container";
 import { VoniLogo } from "@/components/voni-logo";
 import { listAffiliateTargets } from "@/lib/email/targets";
+import { clickPageHref, parseClickPage } from "@/lib/email/click-table";
 import {
   affiliateClickStats,
-  clickPageHref,
   clickSourceChips,
   listAffiliateClicks,
-  parseClickPage,
   parseClickSource,
   runnerClicksSince,
   summariseRunnerClicks,
@@ -71,7 +70,7 @@ import {
   readSourceConfig,
 } from "@/lib/email/source-config";
 import { US_PROBES } from "@/lib/email/volume";
-import { RUNNER_OSES } from "@/lib/email/sources";
+import { RUNNER_OSES } from "@/lib/email/runner-os";
 import { BROWSER_CHECK_RUN_URL } from "@/lib/github/dispatch";
 import { secret } from "@/lib/env";
 import {
@@ -374,9 +373,13 @@ async function EmailControlData({
   // liveness, effective limit and per-OS readiness, and the click totals for the
   // selected scope. The page hands fields of the result to the sections; no
   // section does this arithmetic again.
+  // The enabled rows are derived here, once: the state counts them for the
+  // pace, and the runner summary measures coverage against the same list.
+  const activeTargets = targets.filter((target) => target.enabled);
   const state = deriveConsoleState({
     now,
     targets,
+    activeTargets,
     // A failed check read is `null` (Unavailable), never a disabled check: "we
     // could not see it" and "it is off" are different facts.
     grafanaCheck: checkResult.ok
@@ -412,14 +415,13 @@ async function EmailControlData({
     failures: [{ producer: GITHUB_SOURCE_PRODUCER, rows: live.failures }],
   });
 
-  // The runner summary reads the active rows; the count itself is
-  // `state.targets.activeCount`, and the one-off click's targets are ticked in
-  // the Targets card, so nothing here builds a second list.
-  const activeRows = state.targets.rows.filter((target) => target.enabled);
+  // The runner summary reads the active rows the state was derived from; the
+  // count itself is `state.targets.activeCount`, and the one-off click's targets
+  // are ticked in the Targets card, so nothing here filters a second list.
   const hasOlderClicks = clicks.length > PAGE_CLICK_LIMIT;
   const githubSummary = summariseRunnerClicks(
     githubClicks,
-    activeRows.map((target) => target.url),
+    activeTargets.map((target) => target.url),
   );
 
   return (

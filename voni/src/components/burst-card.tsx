@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 import { AlertCircle, Zap } from "lucide-react";
 import { copyCommand, useActionToast } from "@/components/action-feedback";
+import { formatCount } from "@/lib/email/format";
 import { LoadingButton } from "@/components/loading-button";
 import { SourceCard } from "@/components/source-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -154,7 +155,7 @@ export function BurstCard({ action, defaultZones }: BurstCardProps) {
         // Burst has no cadence to state, so the volume slot says what one run
         // commands rather than a daily rate it does not have.
         volume: {
-          value: plan ? plan.clicks.toLocaleString("en-US") : "—",
+          value: plan ? formatCount(plan.clicks) : "—",
           label: "clicks/run",
         },
         health:
@@ -268,7 +269,7 @@ export function BurstCard({ action, defaultZones }: BurstCardProps) {
               <AlertDescription>
                 {[
                   plan.clicks > LOUD_CLICKS
-                    ? `${plan.clicks.toLocaleString("en-US")} clicks in one run`
+                    ? `${formatCount(plan.clicks)} clicks in one run`
                     : null,
                   plan.vuHours > LOUD_VU_HOURS
                     ? `${plan.vuHours.toFixed(1)} VU-hours of the ${FREE_VU_HOURS}`

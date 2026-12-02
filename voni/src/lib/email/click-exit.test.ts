@@ -22,7 +22,7 @@ const panelSource = readFileSync(
 );
 const pageSource = readFileSync(join(here, "../../app/email/page.tsx"), "utf8");
 const stateSource = readFileSync(join(here, "console-state.ts"), "utf8");
-const clicksSource = readFileSync(join(here, "clicks.ts"), "utf8");
+const tableSource = readFileSync(join(here, "click-table.ts"), "utf8");
 
 test("a pooled click names its exit address, country and ASN", () => {
   assert.equal(
@@ -91,9 +91,9 @@ test("the clicks table shows the exit and reads the shared helper", () => {
   // Ticket 15 chooses the columns per scope; the Exit column is declared once,
   // and a scope that records no exit (Grafana, a one-off click) drops it.
   assert.match(
-    clicksSource,
+    tableSource,
     /\{ id: "exit", label: "Exit" \}/,
-    "the table has an Exit column for the scopes that can fill it",
+    "the table's client-safe half has an Exit column for the scopes that can fill it",
   );
   assert.match(
     panelSource,

@@ -1,5 +1,5 @@
 import { secret } from "@/lib/env";
-import { RUNNER_OS_VALUES, type RunnerOs } from "@/lib/email/click-report";
+import { RUNNER_OS_VALUES, type RunnerOs } from "@/lib/email/runner-os";
 import {
   PROXY_POOL_MAX,
   PROXY_POOL_MIN,

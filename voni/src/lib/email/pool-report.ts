@@ -17,7 +17,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { tuxlerPoolReports } from "@/lib/db/schema";
-import { RUNNER_OS_VALUES, type RunnerOs } from "@/lib/email/click-report";
+import { RUNNER_OS_VALUES, type RunnerOs } from "@/lib/email/runner-os";
 
 /** The only producer that pushes a pool report today. */
 export const POOL_REPORT_PRODUCER = "github" as const;

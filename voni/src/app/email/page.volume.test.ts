@@ -15,7 +15,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { clicksPerDay as grafanaClicksPerDay } from "@/lib/email/volume";
-import { RUNNER_OSES, clicksPerDay as runnerClicksPerDay } from "@/lib/email/sources";
+import { clicksPerDay as runnerClicksPerDay } from "@/lib/email/sources";
+import { RUNNER_OSES } from "@/lib/email/runner-os";
 
 const page = readFileSync(new URL("./page.tsx", import.meta.url), "utf8");
 

@@ -33,11 +33,10 @@ import {
   type SourceConfig,
 } from "@/lib/email/source-config";
 import {
-  RUNNER_OSES,
   decideDue,
   windowRemainingSeconds,
-  type RunnerOs,
 } from "@/lib/email/sources";
+import { RUNNER_OSES, type RunnerOs } from "@/lib/email/runner-os";
 import type { ClickProducer } from "@/lib/email/click-report";
 import { activeTargetUrls } from "@/lib/email/targets";
 import { currentRotation } from "@/lib/email/rotation";

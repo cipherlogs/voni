@@ -8,10 +8,10 @@ import type {
 } from "@/app/email/actions";
 import {
   copyCommand,
-  formatCount,
   useActionToast,
   useIntentActionState,
 } from "@/components/action-feedback";
+import { formatCount } from "@/lib/email/format";
 import { LoadingButton } from "@/components/loading-button";
 import { SourceCard, type SourceCardSummary } from "@/components/source-card";
 import { Badge } from "@/components/ui/badge";
@@ -36,14 +36,13 @@ import type { GithubClickSummary, GithubOsStats } from "@/lib/email/clicks";
 import {
   INTERVAL_SECONDS,
   RESTART_SECONDS,
-  RUNNER_OSES,
   WINDOW_SECONDS,
   CLICKS_PER_SEGMENT_BUDGET,
   clicksPerSegment,
   deadAfterSeconds,
   insideWindow,
-  type RunnerOs,
 } from "@/lib/email/sources";
+import { RUNNER_OSES, type RunnerOs } from "@/lib/email/runner-os";
 import { targetHost } from "@/lib/email/target-url";
 
 /**

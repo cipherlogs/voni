@@ -86,7 +86,7 @@ test("both sources render through the one source card shell", () => {
   // the same values the body shows rather than a hard-coded label.
   assert.match(panel, /health: worstHealth\(stats\.byStatus\)/);
   assert.match(panel, /formatCount\(perDay\)/);
-  assert.match(burst, /plan\.clicks\.toLocaleString\("en-US"\)/);
+  assert.match(burst, /formatCount\(plan\.clicks\)/);
 });
 
 test("the click table is its own surface, not the Grafana card's footer", () => {

@@ -7,11 +7,9 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { RUNNER_OS_VALUES } from "./click-report";
 import {
   INTERVAL_SECONDS,
   MAX_JOB_SECONDS,
-  RUNNER_OSES,
   WINDOW_SECONDS,
   clicksPerDay,
   clicksPerSegment,
@@ -24,6 +22,7 @@ import {
   planSegments,
   windowRemainingSeconds,
 } from "./sources";
+import { RUNNER_OSES, RUNNER_OS_VALUES } from "./runner-os";
 
 const at = (iso: string) => new Date(iso);
 
@@ -37,8 +36,9 @@ test("the fixed sets are the ones the runner honours", () => {
   assert.deepEqual([...RUNNER_OSES], ["ubuntu", "windows", "macos"]);
 });
 
-test("the runner OS allowlist agrees with the one the intake enforces", () => {
-  assert.deepEqual([...RUNNER_OSES], [...RUNNER_OS_VALUES]);
+test("the runner OS allowlist is one list, read as both spellings", () => {
+  assert.deepEqual([...RUNNER_OSES], ["ubuntu", "windows", "macos"]);
+  assert.deepEqual([...RUNNER_OS_VALUES], [...RUNNER_OSES]);
 });
 
 test("parseInterval accepts every offered interval", () => {

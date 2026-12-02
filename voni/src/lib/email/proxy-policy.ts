@@ -15,7 +15,7 @@
  * to.
  */
 
-import type { RunnerOs } from "./sources";
+import type { RunnerOs } from "./runner-os";
 
 /** The only provider the runner uses today. */
 export const PROXY_PROVIDER = "tuxler";

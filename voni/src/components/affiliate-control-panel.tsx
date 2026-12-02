@@ -20,14 +20,15 @@ import {
   toggleCheck,
   type ControlState,
 } from "@/app/email/actions";
-import { formatCount, useActionToast } from "@/components/action-feedback";
+import { formatCount } from "@/lib/email/format";
+import { useActionToast } from "@/components/action-feedback";
 import { LoadingButton } from "@/components/loading-button";
 import { describeClickExit } from "@/lib/email/click-exit";
 import type { ClickProducer } from "@/lib/email/click-report";
 import {
   clickTableColumns,
   type ClickTableColumnId,
-} from "@/lib/email/clicks";
+} from "@/lib/email/click-table";
 import type {
   ClickRow,
   FailureView,

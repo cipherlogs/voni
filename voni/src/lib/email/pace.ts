@@ -18,6 +18,7 @@
  * so a day is made of cycles, not of intervals.
  */
 
+import { formatCount } from "./format";
 import {
   CLICKS_PER_SEGMENT_BUDGET,
   RESTART_SECONDS,
@@ -56,6 +57,19 @@ export type PaceSettings = {
 };
 
 /**
+ * What the pace is measured against for a source that has never been saved:
+ * 15 s between passes over a 24 h window.
+ *
+ * These are not ticker defaults — an unsaved source is not scheduled, and the
+ * schedule's own 12 h default is `WINDOW_SECONDS`. They are the numbers the
+ * console shows while there is nothing to show, and they live here so the pace
+ * card and the derived console state cannot print different arithmetic for the
+ * same unsaved source.
+ */
+export const UNSAVED_INTERVAL_SECONDS = 15;
+export const UNSAVED_WINDOW_SECONDS = 86_400;
+
+/**
  * Passes one runner should make: as many as fit the exit budget without asking
  * for clicks the pool cannot pay for. Five targets fit one pass (5 ≤ 7); three
  * targets fit two (6 ≤ 7).
@@ -85,10 +99,6 @@ export function paceRange(settings: PaceSettings): PaceRange {
     minPerDay: project(settings, passes, RESTART_SECONDS[RESTART_SECONDS.length - 1]!),
     maxPerDay: project(settings, passes, RESTART_SECONDS[0]!),
   };
-}
-
-function formatRate(value: number): string {
-  return value.toLocaleString("en-US");
 }
 
 /**
@@ -131,20 +141,20 @@ export function planPace(settings: PaceSettings, targetPerDay: number): PacePlan
   let note: string | null = null;
   if (target > range.maxPerDay) {
     note =
-      `${formatRate(target)}/day is past what ${settings.osCount} runner${settings.osCount === 1 ? "" : "s"} ` +
+      `${formatCount(target)}/day is past what ${settings.osCount} runner${settings.osCount === 1 ? "" : "s"} ` +
       `clicking ${settings.targetCount} target${settings.targetCount === 1 ? "" : "s"} can do: the ceiling is ` +
-      `${formatRate(range.maxPerDay)}/day, because a runner spends ${RUNNER_STARTUP_SECONDS} s starting up ` +
+      `${formatCount(range.maxPerDay)}/day, because a runner spends ${RUNNER_STARTUP_SECONDS} s starting up ` +
       `and can pay for about ${CLICKS_PER_SEGMENT_BUDGET} clicks per run. Raising it needs more targets, ` +
       `or more jobs running side by side.`;
   } else if (target < range.minPerDay) {
     note =
-      `${formatRate(target)}/day is slower than the slowest setting: ` +
-      `${formatRate(range.minPerDay)}/day is the floor, which is one run every ${RESTART_SECONDS[RESTART_SECONDS.length - 1]} s. ` +
+      `${formatCount(target)}/day is slower than the slowest setting: ` +
+      `${formatCount(range.minPerDay)}/day is the floor, which is one run every ${RESTART_SECONDS[RESTART_SECONDS.length - 1]} s. ` +
       `Pause the source to stop entirely.`;
   } else if (!reachable) {
     note =
-      `The offered gaps cannot land exactly on ${formatRate(target)}/day; ` +
-      `${formatRate(projectedPerDay)}/day is the nearest.`;
+      `The offered gaps cannot land exactly on ${formatCount(target)}/day; ` +
+      `${formatCount(projectedPerDay)}/day is the nearest.`;
   }
 
   return {

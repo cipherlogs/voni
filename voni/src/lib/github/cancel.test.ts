@@ -18,7 +18,7 @@ import {
   browserCheckRunName,
   cancelBrowserCheckRuns,
 } from "./dispatch";
-import type { RunnerOs } from "@/lib/email/click-report";
+import type { RunnerOs } from "@/lib/email/runner-os";
 
 const TOKEN = "ghp_cancelsecretvalue789";
 const REPO = "cipherlogs/voni";

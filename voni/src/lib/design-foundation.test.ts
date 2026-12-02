@@ -155,9 +155,14 @@ test("inline style objects survive only as listed dynamic exceptions", () => {
       // uses the CSS class per the Chromium note in globals.css).
       if (rel === join("components", "voni-logo.tsx")) return;
       // Email volume chart: a bar's width is data — clicks/day at one interval
-      // — so no static class or token can express it. The colour and height
-      // still come from the theme.
-      if (rel === join("components", "affiliate-control-panel.tsx")) return;
+      // — so no static class or token can express it. Only that one style
+      // survives; any other inline style in the panel is a regression.
+      if (
+        rel === join("components", "affiliate-control-panel.tsx") &&
+        line.includes("style={{ width:")
+      ) {
+        return;
+      }
       hits.push(`${full}:${idx + 1}:${line.trim().slice(0, 140)}`);
     });
   }

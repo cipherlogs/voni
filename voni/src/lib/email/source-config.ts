@@ -17,10 +17,9 @@ import { db } from "@/lib/db";
 import { affiliateClicks, emailSources } from "@/lib/db/schema";
 import {
   CLICK_PRODUCERS,
-  RUNNER_OS_VALUES,
   type ClickProducer,
-  type RunnerOs,
 } from "@/lib/email/click-report";
+import { RUNNER_OS_VALUES, type RunnerOs } from "@/lib/email/runner-os";
 
 /** The one producer the ticker schedules today. */
 export const GITHUB_SOURCE_PRODUCER: ClickProducer = "github";
